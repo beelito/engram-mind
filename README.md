@@ -1,6 +1,6 @@
 # Engram
 
-<!-- mcp-name: io.github.beelito/engram -->
+<!-- mcp-name: io.github.beelito/engram-mind -->
 
 Long-term memory for AI agents, modeled loosely on how the brain stores and
 recalls memories: notes get stronger when they are used and fade when they
@@ -52,6 +52,24 @@ evidence turns found in the top k:
 On LoCoMo, word search alone falls well short of a trained retriever; with a
 small local model Engram comes within about 2 points of the paper's
 retriever. Multi-hop questions are the hardest for every method.
+
+**[PersonaMem](https://huggingface.co/datasets/bowen-upenn/PersonaMem-v1)** (MIT,
+32k split): 589 questions over long chats where the user's tastes change
+(therapy, dating, family, music...). Each question has four candidate replies
+and one fits who the user is now. Language models read the whole chat; here
+there is no model at all: each option is reduced to the words that set it
+apart, and the option whose best recalled match says most of it wins.
+
+| | Right pick | Taste changed over time | Recall a shared fact |
+|---|---|---|---|
+| Engram, words only, no model | 47.0% | 30.1% | 21.3% |
+| Plain BM25, same picker (ours) | 49.3% | 28.5% | 25.3% |
+| Frontier models reading the whole chat (paper) | about 50% | | |
+| Chance | 25% | 25% | 25% |
+
+Memory alone gets close to what big models manage, but neither method does much
+better than chance when the user changed their mind: picking the *current* preference over
+an older one is the open problem, and the next thing to fix.
 
 ### On one real project's notes
 

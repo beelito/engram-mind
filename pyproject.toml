@@ -21,8 +21,8 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/beelito/engram"
-Issues = "https://github.com/beelito/engram/issues"
+Homepage = "https://github.com/beelito/engram-mind"
+Issues = "https://github.com/beelito/engram-mind/issues"
 
 [project.optional-dependencies]
 fast = ["pyroaring>=1.0"]
