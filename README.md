@@ -14,6 +14,8 @@ pip install "engram-mind[meaning]" # adds meaning search (fastembed + numpy)
 claude mcp add --scope user engram -- uvx engram-mind --store ~/.engram/memory.engram
 ```
 
+**[See the charts: Engram against stock agent memory and an Obsidian vault](https://beelito.github.io/engram-mind/)**
+
 ## Does it help?
 
 ### On public memory benchmarks

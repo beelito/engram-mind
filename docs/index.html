@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Engram: long-term memory for AI agents, measured</title>
+<meta name="description" content="How Engram compares with the memory built into Claude Code, Codex and Antigravity, and with an agent searching an Obsidian vault, on public benchmarks.">
+<style>
+:root{
+  color-scheme:light;
+  --bg:#fbfaf7; --surface-1:#ffffff; --surface-2:#f2f0ea; --border:#e2ded4;
+  --text-primary:#191919; --text-secondary:#5c5c5c; --text-muted:#8a8a8a;
+  --engram:#257de0; --vault:#00b894; --stock:#f47230; --ceiling:#9a9a9a; --chance:#b9b4a8;
+  --accent:#257de0;
+}
+@media (prefers-color-scheme:dark){
+  :root{
+    color-scheme:dark;
+    --bg:#121212; --surface-1:#1b1b1b; --surface-2:#242424; --border:#333;
+    --text-primary:#efefef; --text-secondary:#a8a8a8; --text-muted:#7a7a7a;
+    --engram:#338ced; --vault:#00a888; --stock:#e76624; --ceiling:#8c8c8c; --chance:#5a5750;
+    --accent:#5aa2f2;
+  }
+}
+*{box-sizing:border-box}
+html{-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--bg);color:var(--text-primary);
+  font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:780px;margin:0 auto;padding:0 18px 80px}
+a{color:var(--accent)}
+h1,h2,h3{line-height:1.2;margin:0}
+h2{font-size:1.45rem;margin:56px 0 8px}
+h3{font-size:1.05rem;margin:0 0 4px}
+p{margin:10px 0}
+.muted{color:var(--text-secondary)}
+.small{font-size:.86rem}
+code{font:.88em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--surface-2);padding:1px 5px;border-radius:4px}
+pre{background:var(--surface-2);padding:12px 14px;border-radius:10px;overflow-x:auto;font-size:.84rem;line-height:1.45}
+pre code{background:none;padding:0}
+
+/* hero */
+.hero{padding:54px 0 10px;position:relative}
+.brand{display:flex;align-items:center;gap:12px}
+.brand h1{font-size:2.3rem;letter-spacing:-.02em}
+.tag{font-size:1.15rem;color:var(--text-secondary);margin-top:6px;max-width:34em}
+.links{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
+.btn{display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:999px;
+  border:1px solid var(--border);background:var(--surface-1);color:var(--text-primary);text-decoration:none;font-size:.92rem}
+.btn.primary{background:var(--text-primary);color:var(--bg);border-color:var(--text-primary)}
+.neurons{width:56px;height:56px;flex:none}
+.neurons circle{fill:var(--engram)}
+.neurons line{stroke:var(--engram);stroke-width:1.6;stroke-dasharray:30;stroke-dashoffset:30;animation:fire 2.6s ease-in-out infinite}
+.neurons line:nth-child(2){animation-delay:.4s}.neurons line:nth-child(3){animation-delay:.8s}
+.neurons line:nth-child(4){animation-delay:1.2s}.neurons line:nth-child(5){animation-delay:1.6s}
+.neurons circle{animation:pulse 2.6s ease-in-out infinite;transform-origin:center;transform-box:fill-box}
+.neurons circle:nth-of-type(2){animation-delay:.4s}.neurons circle:nth-of-type(3){animation-delay:.8s}
+.neurons circle:nth-of-type(4){animation-delay:1.2s}
+@keyframes fire{0%{stroke-dashoffset:30;opacity:.25}40%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:-30;opacity:.25}}
+@keyframes pulse{0%,100%{transform:scale(1)}40%{transform:scale(1.35)}}
+
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:28px 0 6px}
+.stat{background:var(--surface-1);border:1px solid var(--border);border-radius:14px;padding:14px}
+.stat .n{font-size:1.9rem;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.stat .l{font-size:.84rem;color:var(--text-secondary);line-height:1.35}
+@media (max-width:560px){.stats{grid-template-columns:1fr}.stat{display:flex;gap:14px;align-items:baseline}.stat .n{min-width:4.2em}}
+
+/* cards and charts */
+.card{background:var(--surface-1);border:1px solid var(--border);border-radius:16px;padding:18px 18px 12px;margin:16px 0}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:.86rem;color:var(--text-secondary);margin:6px 0 4px}
+.legend span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:12px;height:12px;border-radius:3px;display:inline-block}
+.sw.line{height:3px;border-radius:2px;width:16px}
+svg.chart{width:100%;height:auto;display:block;overflow:visible}
+svg text{fill:var(--text-secondary);font-size:12px;font-family:inherit}
+svg .lbl{fill:var(--text-primary);font-weight:600}
+svg .grid{stroke:var(--border);stroke-width:1}
+svg .axis{stroke:var(--text-muted);stroke-width:1}
+.series path{fill:none;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.dot{stroke:var(--surface-1);stroke-width:2.5;cursor:pointer}
+.bar{transition:width 1s cubic-bezier(.2,.8,.2,1)}
+.hbar rect.track{fill:var(--surface-2)}
+details{margin:8px 0 4px;font-size:.88rem}
+details summary{cursor:pointer;color:var(--text-secondary)}
+table{border-collapse:collapse;width:100%;font-size:.86rem;margin:8px 0;font-variant-numeric:tabular-nums}
+th,td{text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);vertical-align:top}
+th{color:var(--text-secondary);font-weight:600}
+.scroll{overflow-x:auto}
+.tip{position:fixed;pointer-events:none;background:var(--text-primary);color:var(--bg);font-size:.82rem;
+  padding:7px 10px;border-radius:8px;opacity:0;transform:translateY(4px);transition:opacity .12s,transform .12s;max-width:240px;z-index:9;line-height:1.35}
+.tip.on{opacity:1;transform:none}
+
+/* tool cards */
+.tools{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-top:12px}
+@media (max-width:640px){.tools{grid-template-columns:1fr}}
+.tool{background:var(--surface-1);border:1px solid var(--border);border-radius:14px;padding:14px;font-size:.9rem}
+.tool b{display:block;font-size:1rem;margin-bottom:4px}
+.budget{height:8px;background:var(--surface-2);border-radius:4px;margin:10px 0 4px;overflow:hidden}
+.budget i{display:block;height:100%;width:0;background:var(--stock);border-radius:4px;transition:width 1.2s cubic-bezier(.2,.8,.2,1)}
+
+/* flow diagram */
+.flow{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:14px 0}
+@media (max-width:640px){.flow{grid-template-columns:1fr}}
+.lane{border:1px solid var(--border);border-radius:14px;padding:12px;background:var(--surface-1);font-size:.88rem}
+.lane h3{display:flex;align-items:center;gap:8px}
+.chip{display:inline-block;margin:3px 3px 0 0;padding:2px 8px;border-radius:999px;background:var(--surface-2);font-size:.78rem;color:var(--text-secondary)}
+.lane .pkts{position:relative;height:34px;margin:10px 0 2px;border-radius:8px;background:var(--surface-2);overflow:hidden}
+.lane .pkts i{position:absolute;top:9px;width:16px;height:16px;border-radius:4px;opacity:0;animation:move 3.2s linear infinite}
+@keyframes move{0%{left:-20px;opacity:0}10%{opacity:1}90%{opacity:1}100%{left:100%;opacity:0}}
+
+.weak li{margin:6px 0}
+.reveal{opacity:0;transform:translateY(14px);transition:opacity .7s,transform .7s}
+.reveal.in{opacity:1;transform:none}
+@media (prefers-reduced-motion:reduce){
+  *{animation:none!important;transition:none!important}
+  .reveal{opacity:1;transform:none}
+}
+footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
+</style>
+</head>
+<body>
+<div class="tip" id="tip" role="tooltip"></div>
+<main>
+
+<header class="hero">
+  <div class="brand">
+    <svg class="neurons" viewBox="0 0 56 56" aria-hidden="true">
+      <line x1="10" y1="14" x2="28" y2="28"/><line x1="28" y1="28" x2="46" y2="12"/>
+      <line x1="28" y1="28" x2="44" y2="44"/><line x1="28" y1="28" x2="12" y2="42"/><line x1="10" y1="14" x2="12" y2="42"/>
+      <circle cx="28" cy="28" r="5"/><circle cx="10" cy="14" r="3.5"/><circle cx="46" cy="12" r="3.5"/>
+      <circle cx="44" cy="44" r="3.5"/><circle cx="12" cy="42" r="3.5"/>
+    </svg>
+    <h1>Engram</h1>
+  </div>
+  <p class="tag">Long-term memory for AI agents that works like a brain: memories get stronger when used, fade when not, link to each other, and keep their full history. Local, no API key, one Python package.</p>
+  <div class="links">
+    <a class="btn primary" href="https://github.com/beelito/engram-mind">View on GitHub</a>
+    <a class="btn" href="how-engram-works.html">How it works, animated</a>
+    <span class="btn"><code>pip install engram-mind</code></span>
+  </div>
+
+  <div class="stats reveal">
+    <div class="stat"><div class="n" data-count="80" data-suffix="%">0%</div><div class="l">of answers put in front of the model by Engram, using about <b>6,000 tokens</b></div></div>
+    <div class="stat"><div class="n" data-count="21" data-suffix="×">0×</div><div class="l">fewer tokens than pasting the whole chat history (about <b>125,000 tokens</b>)</div></div>
+    <div class="stat"><div class="n" data-count="13" data-prefix="+" data-suffix=" pts">0</div><div class="l">more answers in view than an agent searching a notes folder, with about half the tokens</div></div>
+  </div>
+  <p class="small muted">All on LongMemEval, a public benchmark of 470 questions over about 50 past chat sessions each. The other methods are our own reproductions of how those tools remember, not the tools themselves. Details and caveats are below.</p>
+</header>
+
+<section>
+  <h2 class="reveal">How each tool remembers today</h2>
+  <p class="reveal">Claude Code, Codex and Antigravity all work the same basic way. A small file is loaded when a session starts, and the agent opens more files with its normal file tools when it thinks it needs them. Many people point those agents at an Obsidian vault for the same reason.</p>
+  <div class="tools reveal">
+    <div class="tool"><b>Claude Code</b>
+      CLAUDE.md is loaded every session. Auto memory loads the first <b>200 lines or 25 KB</b> of MEMORY.md, an index, and reads topic files on demand.
+      <div class="budget"><i data-w="78"></i></div><span class="small muted">25 KB at start</span>
+      <div class="small"><a href="https://code.claude.com/docs/en/memory">Claude Code docs</a></div></div>
+    <div class="tool"><b>Codex</b>
+      AGENTS.md files are joined up to <b>32 KiB</b> at start. Generated memories add a summary that is cut to fit, and the agent greps the rest when it needs more.
+      <div class="budget"><i data-w="100"></i></div><span class="small muted">32 KiB at start</span>
+      <div class="small"><a href="https://learn.chatgpt.com/docs/agent-configuration/agents-md">AGENTS.md docs</a> · <a href="https://learn.chatgpt.com/docs/customization/memories">memories docs</a></div></div>
+    <div class="tool"><b>Antigravity</b>
+      Always-on rules and AGENTS.md are injected every turn, up to <b>24 KB a file</b> and 20,000 tokens in all. Other rules show only a description until the agent reads them.
+      <div class="budget"><i data-w="75"></i></div><span class="small muted">24 KB per file at start</span>
+      <div class="small"><a href="https://antigravity.google/docs/rules">Antigravity rules docs</a></div></div>
+  </div>
+
+  <div class="flow reveal" aria-label="The three approaches measured">
+    <div class="lane"><h3><span class="sw" style="background:var(--stock)"></span>Stock memory</h3>
+      An index file loads at start; the agent picks topic files from it and reads them whole.
+      <div class="pkts"><i style="background:var(--stock)"></i><i style="background:var(--stock);animation-delay:1.6s"></i></div>
+      <span class="chip">index</span><span class="chip">whole files</span></div>
+    <div class="lane"><h3><span class="sw" style="background:var(--vault)"></span>Agent + Obsidian vault</h3>
+      The agent greps the vault for the question's words and reads the best matching notes whole.
+      <div class="pkts"><i style="background:var(--vault)"></i><i style="background:var(--vault);animation-delay:1.1s"></i><i style="background:var(--vault);animation-delay:2.2s"></i></div>
+      <span class="chip">grep</span><span class="chip">whole files</span></div>
+    <div class="lane"><h3><span class="sw" style="background:var(--engram)"></span>Engram</h3>
+      Recall returns the few memories that fit best, weighted by how recent and strong they are.
+      <div class="pkts"><i style="background:var(--engram);width:8px;height:8px;top:13px"></i><i style="background:var(--engram);width:8px;height:8px;top:13px;animation-delay:.8s"></i><i style="background:var(--engram);width:8px;height:8px;top:13px;animation-delay:1.6s"></i><i style="background:var(--engram);width:8px;height:8px;top:13px;animation-delay:2.4s"></i></div>
+      <span class="chip">recall</span><span class="chip">just the matching notes</span></div>
+  </div>
+</section>
+
+<section>
+  <h2 class="reveal">More answers, fewer tokens</h2>
+  <p class="reveal">Each line shows one approach given more room: reading 1, 3 or 5 files, or recalling 10, 20 or 40 Engram notes. Up and to the left is better. "In view" means every part of the history that holds the answer reached the model.</p>
+  <div class="card reveal">
+    <div class="legend">
+      <span><i class="sw line" style="background:var(--engram)"></i>Engram</span>
+      <span><i class="sw line" style="background:var(--vault)"></i>Agent + vault (grep, read files)</span>
+      <span><i class="sw line" style="background:var(--stock)"></i>Stock memory (index, read files)</span>
+      <span><i class="sw" style="background:var(--ceiling);border-radius:50%"></i>Whole history pasted in</span>
+    </div>
+    <svg class="chart" id="curve" viewBox="0 0 640 360" role="img" aria-label="Answers in view against tokens for each approach"></svg>
+    <details><summary>Show the numbers</summary><div class="scroll"><table id="curveTable"></table></div></details>
+  </div>
+  <p class="small muted reveal">LongMemEval-S, 470 questions. Tokens are characters ÷ 4, median per question. Having the answer in view is not the same as answering it: the LongMemEval paper found that chat assistants and long-context models lose about 30% accuracy over long histories even when everything is there.</p>
+</section>
+
+<section>
+  <h2 class="reveal">Where it does well, and where it doesn't</h2>
+  <p class="reveal">At the middle setting (3 files or 20 notes), by question type. Engram is strongest on single facts and on facts that were updated. Questions that need several sessions, and questions about the user's preferences, are its weak spots, as they are for everything else here.</p>
+  <div class="card reveal">
+    <div class="legend">
+      <span><i class="sw" style="background:var(--engram)"></i>Engram, 20 notes</span>
+      <span><i class="sw" style="background:var(--vault)"></i>Agent + vault, 3 files</span>
+      <span><i class="sw" style="background:var(--stock)"></i>Stock memory, 3 files</span>
+    </div>
+    <svg class="chart" id="types" viewBox="0 0 640 520" role="img" aria-label="Answers in view by question type"></svg>
+    <details><summary>Show the numbers</summary><div class="scroll"><table id="typesTable"></table></div></details>
+  </div>
+</section>
+
+<section>
+  <h2 class="reveal">On a real project's notes</h2>
+  <p class="reveal">A real Obsidian vault of 3,109 Markdown files with 143 commits of history, about 47,000 Engram notes. The same 30 questions about facts as they stand now went to Engram and to an agent that greps the folder and reads whole files. The vault is private, so the questions are not published.</p>
+  <div class="card reveal">
+    <h3>Tokens the model had to read</h3>
+    <svg class="chart" id="vaultTok" viewBox="0 0 640 170" role="img" aria-label="Tokens read on the real vault"></svg>
+    <h3 style="margin-top:14px">Questions with the answer in view (out of 30)</h3>
+    <svg class="chart" id="vaultRight" viewBox="0 0 640 170" role="img" aria-label="Right answers on the real vault"></svg>
+    <p class="small muted">On 12 questions about what the notes said on a past day, Engram had 9 right with no misleading answers; the file-reading agent had 8 right and 10 misleading, because it read today's files. On 12 facts that changed many times, reading whole files did better: 9 right against Engram's 5.</p>
+  </div>
+</section>
+
+<section>
+  <h2 class="reveal">Finding the right sessions</h2>
+  <p class="reveal">The standard LongMemEval retrieval score: are all the sessions that hold the answer in the top 5? One note per session.</p>
+  <div class="card reveal">
+    <svg class="chart" id="sessions" viewBox="0 0 640 170" role="img" aria-label="All answer sessions in the top 5"></svg>
+    <p class="small muted">BM25 published by the agentmemory project (October 2026), run on the same 470 questions.</p>
+  </div>
+</section>
+
+<section>
+  <h2 class="reveal">AI companions: the open problem</h2>
+  <p class="reveal">PersonaMem is a public test of long, personal chats (dating, therapy, family, music) where the user's tastes change over time. Each question offers four replies, and only one fits who the user is now. Here no language model is used at all: the reply whose words Engram's memory backs up best is picked.</p>
+  <div class="card reveal">
+    <svg class="chart" id="persona" viewBox="0 0 640 210" role="img" aria-label="PersonaMem right picks"></svg>
+    <p class="small muted">Memory alone gets close to frontier models reading the whole chat. But when the user changed their mind, Engram picks the current preference only 30% of the time, barely above chance. Telling the newest preference from an old one is the next thing to fix.</p>
+  </div>
+</section>
+
+<section>
+  <h2 class="reveal">Weak spots, plainly</h2>
+  <ul class="weak reveal">
+    <li><b>Changed preferences.</b> Near chance on PersonaMem when the user changed their mind; 53% of preference questions in view on LongMemEval.</li>
+    <li><b>Answers spread over several sessions.</b> 63% fully in view, against 98% for single-session facts.</li>
+    <li><b>Facts that changed many times</b> in a real vault: reading whole files found 9 of 12, Engram 5.</li>
+    <li><b>Wording.</b> Words-only recall misses paraphrases; the optional local meaning model helps on everyday notes (first result right went from 2 to 7 of 20) but costs time to embed.</li>
+    <li><b>Early days.</b> Version 0.9, used by one person so far; the file format may still change.</li>
+  </ul>
+</section>
+
+<section>
+  <h2 class="reveal">How this was measured</h2>
+  <div class="reveal">
+  <p>No language model was called. Each method chooses the text a model would see, and we check whether the turns LongMemEval marks as holding the answer are in it. That makes the runs cheap and repeatable, but it measures retrieval, not final answers.</p>
+  <p>The stock memory and vault methods are our reproductions of what the docs describe, not the products. The stock index has one line per session (its date and 15 most distinctive words, standing in for a title the agent would write), and the agent reads the sessions whose lines best match the question. The vault agent greps every keyword in the question and reads the files that match the most. A real agent writes better titles and can search again, so treat these as reasonable baselines, not exact scores for those products. With about 50 sessions the index fits every tool's start-up budget, so Claude Code, Codex and Antigravity behave the same here; the budgets start to matter past about 200 memories.</p>
+  <p>Run it yourself:</p>
+<pre><code>pip install engram-mind
+git clone https://github.com/beelito/engram-mind && cd engram-mind
+# LongMemEval-S: huggingface.co/datasets/xiaowu0162/longmemeval-cleaned (MIT)
+python benchmarks/public/agent_memory_compare.py longmemeval_s_cleaned.json --files 3 --notes 20
+python benchmarks/public/longmemeval.py longmemeval_s_cleaned.json --unit session
+# PersonaMem: huggingface.co/datasets/bowen-upenn/PersonaMem-v1 (MIT)
+python benchmarks/public/personamem.py questions_32k.csv shared_contexts_32k.jsonl</code></pre>
+  </div>
+</section>
+
+<footer>
+  Engram is MIT licensed. Benchmarks: LongMemEval (Wu et al., 2024, MIT) and PersonaMem (Jiang et al., 2025, MIT). Claude Code, Codex, Antigravity and Obsidian are trademarks of their owners; this page is not affiliated with them.
+</footer>
+</main>
+
+<script>
+const D = {
+  curve: {
+    engram: [[2804,72.3,"10 notes"],[5938,80.2,"20 notes"],[11956,85.1,"40 notes"]],
+    vault:  [[3886,23.6,"1 file"],[11045,67.2,"3 files"],[17880,76.6,"5 files"]],
+    stock:  [[4847,21.5,"1 file"],[10397,46.4,"3 files"],[15870,50.0,"5 files"]],
+    whole:  [[124565,100,"everything"]]
+  },
+  types: [
+    ["Single-session facts (user)",98,89,66],
+    ["Single-session facts (assistant)",95,91,98],
+    ["Updated facts",93,92,50],
+    ["Dates and time",80,59,35],
+    ["Across several sessions",63,49,24],
+    ["Preferences",53,27,37]
+  ],
+  typeN:{"Single-session facts (user)":64,"Single-session facts (assistant)":56,"Updated facts":72,"Dates and time":127,"Across several sessions":121,"Preferences":30},
+  vaultTok: [["Engram, default",510],["Engram, top 40",2800],["Agent + vault",33600]],
+  vaultRight: [["Engram, default",24],["Engram, top 40",28],["Agent + vault",28]],
+  sessions: [["Engram",86.4],["BM25, same setup",83.2],["BM25, agentmemory",84.7]],
+  persona: [["Engram, no model",47.0],["BM25, no model",49.3],["Frontier models, whole chat",50],["Chance",25]]
+};
+const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const NS = "http://www.w3.org/2000/svg";
+const el = (t, a = {}, p) => { const e = document.createElementNS(NS, t); for (const k in a) e.setAttribute(k, a[k]); if (p) p.appendChild(e); return e; };
+const tip = document.getElementById("tip");
+function showTip(ev, html){ tip.innerHTML = html; tip.classList.add("on");
+  const x = (ev.touches ? ev.touches[0].clientX : ev.clientX), y = (ev.touches ? ev.touches[0].clientY : ev.clientY);
+  tip.style.left = Math.min(x + 12, innerWidth - 250) + "px"; tip.style.top = (y + 14) + "px"; }
+function hideTip(){ tip.classList.remove("on"); }
+const fmt = n => n.toLocaleString("en-US");
+const width = s => Math.round(Math.max(320, Math.min(640, s.getBoundingClientRect().width || 640)));
+
+/* line chart: answers in view vs tokens (log x) */
+function curve(){
+  const s = document.getElementById("curve"), W = width(s), H = W < 520 ? 300 : 360, L = 40, R = W < 520 ? 12 : 20, T = 14, B = 46;
+  s.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  const lx = v => L + (Math.log10(v) - 3.3) / (5.25 - 3.3) * (W - L - R);
+  const ly = v => T + (100 - v) / 100 * (H - T - B);
+  [0,25,50,75,100].forEach(v => { el("line",{class:"grid",x1:L,x2:W-R,y1:ly(v),y2:ly(v)},s);
+    el("text",{x:L-8,y:ly(v)+4,"text-anchor":"end"},s).textContent = v + "%"; });
+  [3000,10000,30000,100000].forEach(v => { el("line",{class:"grid",x1:lx(v),x2:lx(v),y1:T,y2:H-B},s);
+    el("text",{x:lx(v),y:H-B+18,"text-anchor":"middle"},s).textContent = v >= 1000 ? (v/1000) + "k" : v; });
+  el("text",{x:(L+W-R)/2,y:H-6,"text-anchor":"middle"},s).textContent = "Tokens read per question (log scale)";
+  const names = {engram:"Engram",vault:"Agent + vault",stock:"Stock memory",whole:"Whole history"};
+  const col = {engram:"--engram",vault:"--vault",stock:"--stock",whole:"--ceiling"};
+  ["stock","vault","engram"].forEach((k,i) => {
+    const g = el("g",{class:"series"},s), pts = D.curve[k];
+    const p = el("path",{d:pts.map((q,j)=>(j?"L":"M")+lx(q[0])+","+ly(q[1])).join(""),stroke:css(col[k])},g);
+    const len = p.getTotalLength(); p.style.strokeDasharray = len; p.style.strokeDashoffset = len;
+    p.style.transition = `stroke-dashoffset 1.4s ${i*0.35}s cubic-bezier(.3,.7,.2,1)`; p.dataset.anim = 1;
+    const last = pts[pts.length-1];
+    const t = el("text",{x:lx(last[0])+8,y:ly(last[1])+4,class:"lbl"},g); t.textContent = names[k];
+    if (k === "vault") t.setAttribute("y", ly(last[1]) + 18);
+    if (k === "engram") t.setAttribute("y", ly(last[1]) - 6);
+  });
+  ["stock","vault","engram","whole"].forEach(k => D.curve[k].forEach(q => {
+    const c = el("circle",{class:"dot",cx:lx(q[0]),cy:ly(q[1]),r:k==="whole"?7:6,fill:css(col[k])},s);
+    const h = el("circle",{cx:lx(q[0]),cy:ly(q[1]),r:16,fill:"transparent",style:"cursor:pointer"},s);
+    const html = `<b>${names[k]}</b> (${q[2]})<br>${q[1]}% in view<br>${fmt(q[0])} tokens`;
+    h.addEventListener("mousemove", e => showTip(e, html)); h.addEventListener("mouseleave", hideTip);
+    h.addEventListener("touchstart", e => showTip(e, html), {passive:true});
+  }));
+  el("text",{x:lx(124565)-10,y:ly(100)+22,"text-anchor":"end",class:"lbl"},s).textContent = "Whole history";
+  const tb = document.getElementById("curveTable");
+  tb.innerHTML = "<tr><th>Approach</th><th>Setting</th><th>In view</th><th>Median tokens</th></tr>" +
+    ["engram","vault","stock","whole"].flatMap(k => D.curve[k].map(q => `<tr><td>${names[k]}</td><td>${q[2]}</td><td>${q[1]}%</td><td>${fmt(q[0])}</td></tr>`)).join("");
+}
+
+/* horizontal bars helper */
+function hbars(id, rows, opts){
+  const s = document.getElementById(id), W = width(s), narrow = W < 520, L = narrow ? 0 : (opts.left || 170), R = 92, bh = opts.bh || 20, T = 6;
+  const gap = narrow ? 30 : 12, top = narrow ? 18 : 0;
+  const max = opts.max;
+  rows.forEach((r,i) => {
+    const y = T + top + i * (bh + gap);
+    if (narrow) el("text",{x:0,y:y-6},s).textContent = r[0];
+    else el("text",{x:L-10,y:y+bh/2+4,"text-anchor":"end"},s).textContent = r[0];
+    el("rect",{x:L,y,width:W-L-R,height:bh,rx:4,fill:css("--surface-2")},s);
+    const w = Math.max(2, r[1] / max * (W - L - R));
+    const b = el("rect",{x:L,y,width:0,height:bh,rx:4,fill:css(r[2] || opts.color)},s);
+    b.dataset.w = w; b.classList.add("bar");
+    el("text",{x:L+w+8,y:y+bh/2+4,class:"lbl"},s).textContent = opts.fmt(r[1]);
+    const html = `<b>${r[0]}</b><br>${opts.fmt(r[1])}`;
+    const h = el("rect",{x:0,y,width:W,height:bh,fill:"transparent"},s);
+    h.addEventListener("mousemove", e => showTip(e, html)); h.addEventListener("mouseleave", hideTip);
+  });
+  s.setAttribute("viewBox", `0 0 ${W} ${T + top + rows.length * (bh + gap)}`);
+}
+
+function types(){
+  const s = document.getElementById("types"), W = width(s), L = 0, R = 46, bh = 12, inner = 3, head = 24, group = head + 3*bh + 2*inner + 20;
+  const cols = ["--engram","--vault","--stock"], nm = ["Engram","Agent + vault","Stock memory"];
+  D.types.forEach((r,i) => {
+    const y0 = 10 + i * group;
+    const t = el("text",{x:0,y:y0+14,class:"lbl"},s); t.textContent = r[0];
+    const n = el("tspan",{dx:8,class:""},t); n.textContent = D.typeN[r[0]] + " questions"; n.style.fontWeight = 400; n.style.fill = "var(--text-muted)";
+    for (let j = 0; j < 3; j++) {
+      const y = y0 + head + j * (bh + inner), w = r[j+1] / 100 * (W - L - R);
+      el("rect",{x:L,y,width:W-L-R,height:bh,rx:3,fill:css("--surface-2")},s);
+      const b = el("rect",{x:L,y,width:0,height:bh,rx:3,fill:css(cols[j])},s); b.dataset.w = w; b.classList.add("bar");
+      el("text",{x:L+w+6,y:y+bh-2},s).textContent = r[j+1] + "%";
+      const html = `<b>${r[0]}</b><br>${nm[j]}: ${r[j+1]}% in view`;
+      const h = el("rect",{x:L,y,width:W-L,height:bh+inner,fill:"transparent"},s);
+      h.addEventListener("mousemove", e => showTip(e, html)); h.addEventListener("mouseleave", hideTip);
+    }
+  });
+  s.setAttribute("viewBox", `0 0 ${W} ${10 + D.types.length * group}`);
+  document.getElementById("typesTable").innerHTML = "<tr><th>Question type</th><th>n</th><th>Engram</th><th>Agent + vault</th><th>Stock memory</th></tr>" +
+    D.types.map(r => `<tr><td>${r[0]}</td><td>${D.typeN[r[0]]}</td><td>${r[1]}%</td><td>${r[2]}%</td><td>${r[3]}%</td></tr>`).join("");
+}
+
+function animateIn(root){
+  root.querySelectorAll("rect.bar").forEach(b => { b.style.transition = "width 1.1s cubic-bezier(.2,.8,.2,1)"; b.setAttribute("width", b.dataset.w); });
+  root.querySelectorAll("path[data-anim]").forEach(p => p.style.strokeDashoffset = 0);
+  root.querySelectorAll(".budget i").forEach(b => b.style.width = b.dataset.w + "%");
+  root.querySelectorAll("[data-count]").forEach(n => {
+    const to = +n.dataset.count, pre = n.dataset.prefix || "", suf = n.dataset.suffix || ""; let t0 = null;
+    const step = ts => { t0 = t0 || ts; const k = Math.min(1, (ts - t0) / 1100), v = Math.round(to * (1 - Math.pow(1 - k, 3)));
+      n.textContent = pre + v + suf; if (k < 1) requestAnimationFrame(step); };
+    requestAnimationFrame(step);
+  });
+}
+
+function build(){
+  document.querySelectorAll("svg.chart").forEach(s => s.innerHTML = "");
+  curve(); types();
+  hbars("vaultTok", D.vaultTok.map((r,i)=>[r[0],r[1],i<2?"--engram":"--vault"]), {max:33600, fmt:v=>"~"+fmt(v)});
+  hbars("vaultRight", D.vaultRight.map((r,i)=>[r[0],r[1],i<2?"--engram":"--vault"]), {max:30, fmt:v=>v+" of 30"});
+  hbars("sessions", D.sessions.map((r,i)=>[r[0],r[1],i?"--ceiling":"--engram"]), {max:100, fmt:v=>v+"%"});
+  hbars("persona", D.persona.map((r,i)=>[r[0],r[1],i===0?"--engram":i===3?"--chance":"--ceiling"]), {max:100, left:200, fmt:v=>(v===50?"about ":"")+v+"%"});
+  document.querySelectorAll(".reveal.in").forEach(animateIn);
+}
+build();
+const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("in"); animateIn(e.target); io.unobserve(e.target); } }), {threshold:.18});
+document.querySelectorAll(".reveal").forEach(r => io.observe(r));
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", build);
+let lastW = innerWidth; addEventListener("resize", () => { if (Math.abs(innerWidth - lastW) > 40) { lastW = innerWidth; build(); } });
+document.addEventListener("scroll", hideTip, {passive:true});
+</script>
+</body>
+</html>
