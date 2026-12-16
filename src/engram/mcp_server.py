@@ -5,8 +5,8 @@ It speaks MCP over stdio (one JSON-RPC message per line) and needs nothing
 outside the standard library. Every session that starts it with the same
 ``--store`` shares one memory.
 
-Tools: briefing, remember, recall, update, forget, history, related, repeats,
-fold_repeats.
+Tools: briefing, remember, recall, update, forget, pin, unpin, history,
+changes, related, repeats, corrections, fold_repeats, sleep and the plan tools.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from typing import Any, Callable
 
 from . import __version__
 from ._types import MergeConflict
-from .mind import HIDDEN, Mind, _iso
+from .mind import HIDDEN, PIN, Mind, _iso
 
 PROTOCOLS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 
@@ -37,6 +37,10 @@ This server is your long-term memory, shared by every session that uses it.
 - When a note stops being true, call `update` (status "outdated", or new
   text) rather than adding a contradicting note; the old version is kept in
   its history. Call `forget` only when the user asks.
+- When the user says a note must never be lost (a rare but costly gotcha, a
+  standing fact), `pin` it, or pass `pinned` to `remember`. A pinned note
+  keeps its strength, a sleep pass never removes it, and the briefing lists
+  it. `unpin` only when the user asks.
 - When `remember` says a new note may correct an older one, check whether it
   does; if it does, `update` the older note to status "outdated". If both can
   be true, leave them.
@@ -84,6 +88,8 @@ TOOLS: list[dict[str, Any]] = [
             "text": {"type": "string", "description": "The note"},
             **_NOTE_FIELDS,
             "source": {"type": "string", "description": "Who or what it came from"},
+            "pinned": {"type": "boolean", "description":
+                       "Pin it so it never fades (see pin). Default false"},
         }},
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
@@ -123,6 +129,26 @@ TOOLS: list[dict[str, Any]] = [
         "inputSchema": {"type": "object", "required": ["id"], "properties": {
             "id": {"type": "integer"}}},
         "annotations": {"readOnlyHint": False, "destructiveHint": True},
+    },
+    {
+        "name": "pin",
+        "title": "Pin a note",
+        "description": "Pin a note so it is never lost to disuse: its strength stops fading, "
+                       "a sleep pass never removes it, and the briefing lists it after the "
+                       "rules. For rare notes that matter a lot. recall with tags [\"pinned\"] "
+                       "lists pinned notes.",
+        "inputSchema": {"type": "object", "required": ["id"], "properties": {
+            "id": {"type": "integer"}}},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
+        "name": "unpin",
+        "title": "Unpin a note",
+        "description": "Unpin a note: its strength starts fading again from where it is now. "
+                       "Only when the user asks.",
+        "inputSchema": {"type": "object", "required": ["id"], "properties": {
+            "id": {"type": "integer"}}},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
     {
         "name": "history",
@@ -260,7 +286,8 @@ class Server:
         self._began = False
         self.tools: dict[str, Callable[[dict], tuple[str, dict]]] = {
             "briefing": self.briefing, "remember": self.remember, "recall": self.recall,
-            "update": self.update, "forget": self.forget, "history": self.history,
+            "update": self.update, "forget": self.forget, "pin": self.pin, "unpin": self.unpin,
+            "history": self.history,
             "changes": self.changes, "related": self.related, "repeats": self.repeats,
             "corrections": self.corrections, "fold_repeats": self.fold_repeats,
             "sleep": self.sleep, "start_plan": self.start_plan, "plan_changes": self.plan_changes,
@@ -303,10 +330,13 @@ class Server:
         if not text:
             raise ToolError("text is required")
         before = len(self.cur)
-        nid = self.cur.remember(text, source=str(a.get("source") or ""), **_note_args(a))
+        nid = self.cur.remember(text, source=str(a.get("source") or ""),
+                                pinned=a.get("pinned") is True, **_note_args(a))
         again = len(self.cur) == before
         msg = (f"Already remembered as #{nid}; it is now stronger." if again
                else f"Remembered as #{nid}.")
+        if a.get("pinned") is True:
+            msg += " It is pinned."
         older = [] if again else self.cur.corrects(nid)
         if older:
             msg += "\nIt may correct an older note. If it does, update that note to status " \
@@ -324,9 +354,29 @@ class Server:
             changes["text"] = a["text"]
         if not changes:
             raise ToolError("give at least one field to change")
+        if "tags" in changes:  # new tags keep a pin; only unpin takes it off
+            tags = changes["tags"]
+            tags = tags.replace(",", " ").split() if isinstance(tags, str) else list(tags)
+            if self.cur.get(self._id(a)).note.pinned and PIN not in tags:
+                tags.append(PIN)
+            changes["tags"] = tags
         note = self.cur.update(self._id(a), **changes)
         hidden = " It is now left out of recall." if note.status in HIDDEN else ""
         return f"Updated #{self._id(a)}.{hidden}", {"id": self._id(a)}
+
+    def pin(self, a: dict) -> tuple[str, dict]:
+        nid = self._id(a)
+        was = self.cur.get(nid).note.pinned
+        self.cur.pin(nid)
+        return (f"#{nid} was already pinned." if was else f"Pinned #{nid}. It will not fade."), \
+            {"id": nid, "pinned": True}
+
+    def unpin(self, a: dict) -> tuple[str, dict]:
+        nid = self._id(a)
+        was = self.cur.get(nid).note.pinned
+        self.cur.unpin(nid)
+        return (f"Unpinned #{nid}." if was else f"#{nid} was not pinned."), \
+            {"id": nid, "pinned": False}
 
     def forget(self, a: dict) -> tuple[str, dict]:
         note = self.cur.forget(self._id(a))

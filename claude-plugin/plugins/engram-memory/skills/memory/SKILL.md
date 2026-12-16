@@ -1,6 +1,6 @@
 ---
 name: memory
-description: When and how to save and recall long-term notes about this repository with the engram memory tools (remember, recall, known_at, update). Use when a decision is made, a gotcha or convention is found, work is left open, or past context about this codebase is needed.
+description: When and how to save and recall long-term notes about this repository with the engram memory tools (remember, recall, known_at, update, pin). Use when a decision is made, a gotcha or convention is found, work is left open, or past context about this codebase is needed.
 ---
 
 # Repository memory (Engram)
@@ -38,6 +38,10 @@ would otherwise have to rediscover:
   (old versions stay in its history). Mark a `task` as status `done` when it's
   finished.
 - `forget` removes a note for good; use it only when the user asks.
+- When the user says a note must never be lost (a rare but costly gotcha, like
+  a deploy step that bites twice a year), `pin` it, or pass `pinned: true` to
+  `remember`. Pinned notes never fade and lead the briefing after the rules.
+  `unpin` only when the user asks.
 
 ## Recalling
 

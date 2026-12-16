@@ -6,7 +6,7 @@
     {
       "name": "engram-memory",
       "source": "./plugins/engram-memory",
-      "description": "Long-term memory for each git repository: a briefing when a session starts, notes recalled before a file is edited, memory that follows git branches, time travel by commit, and fading of stale notes. Local only."
+      "description": "Long-term memory for each git repository: a briefing when a session starts, notes recalled before a file is edited, memory that follows git branches, time travel by commit, fading of stale notes, and pins for notes that must never fade. Local only."
     }
   ]
 }

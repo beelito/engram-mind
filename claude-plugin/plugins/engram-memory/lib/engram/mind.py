@@ -73,6 +73,9 @@ KINDS = ("fact", "preference", "rule", "decision", "task", "person", "event", "i
 HIDDEN = ("outdated",)
 """Statuses left out of recall and the briefing unless asked for."""
 
+PIN = "pinned"
+"""The tag that pins a note (see :meth:`Mind.pin`)."""
+
 DAY = 86400.0
 COMPACT_AT = 1 << 20  # rewrite the file once appended saves pass this and the rest of the file
 
@@ -90,6 +93,11 @@ class Note:
 
     def tag_set(self) -> set[str]:
         return set(self.tags.split())
+
+    @property
+    def pinned(self) -> bool:
+        """Whether the note is pinned: it carries the tag "pinned"."""
+        return PIN in self.tags.split()
 
 
 @dataclass(frozen=True)
@@ -176,7 +184,7 @@ class Hit:
             "status": n.status, "tags": n.tags.split(), "source": n.source,
             "score": round(self.score, 3), "strength": round(self.strength, 3),
             "created": _iso(self.created), "changed": _iso(self.changed),
-            "versions": self.versions,
+            "versions": self.versions, "pinned": n.pinned,
         }
         if self.via is not None:
             out["via"] = self.via
@@ -189,6 +197,8 @@ class Hit:
             bits.append(n.subject)
         if n.status != "active":
             bits.append(n.status)
+        if n.pinned:
+            bits.append(PIN)
         bits.append(_day(self.changed))
         if self.via is not None:
             bits.append(f"linked to #{self.via}")
@@ -266,9 +276,11 @@ class Mind:
         self._membedded = 0  # notes embedded by the last catch-up
         self._ep: _Episode | None = None  # inside episode(): the notes used lately
         self._forked: float | None = None  # for a branch: when it was made
+        self._pinned: set[int] | None = None  # ids of pinned notes, found on first use
         self._cx = _cortex
         if self._cx is None:
             self._load()
+        self._cx._frozen = self._pins  # pinned notes keep their strength
 
     # -------------------------------------------------------- file handling
     def _settings(self) -> dict[str, Any]:
@@ -294,6 +306,8 @@ class Mind:
         self._seen = before if self._stat() != before else self._stat()
         self._stale = True
         self._idlist = self._live = self._then = self._texts = None
+        self._pinned = None
+        self._cx._frozen = self._pins
 
     def _fresh(self) -> None:
         """Reopen the file if another process wrote to it."""
@@ -482,6 +496,24 @@ class Mind:
     def _where(self, **cond: Any) -> set[int]:
         return {r.id for r in self._cx.find(Note, **cond)}
 
+    def _pins(self) -> set[int]:
+        """Ids of the pinned notes. Found once, then kept up to date by the
+        writes that change tags."""
+        if self._pinned is None:
+            cx = self._cx
+            self._pinned = {i for i in cx.memory_ids(Note) if Note(*cx._values(i)).pinned}
+        return self._pinned
+
+    def _repin(self, nid: int, tags: str) -> None:
+        """Before a note's tags change to ``tags``: if that pins or unpins it,
+        settle its strength at what it is now, then start or stop holding it
+        there."""
+        pins = self._pins()
+        on = PIN in tags.split()
+        if on != (nid in pins):
+            self._cx._reinforce(nid, self.clock(), 0.0)
+            (pins.add if on else pins.discard)(nid)
+
     def _ver(self, nid: int) -> int:
         return 1 + len(self._cx._changes(nid))
 
@@ -542,7 +574,7 @@ class Mind:
     # --------------------------------------------------------------- write
     def remember(self, text: str, *, kind: str = "fact", subject: str = "",
                  status: str = "active", tags: Iterable[str] | str = "",
-                 source: str = "", merge: bool = True) -> int:
+                 source: str = "", merge: bool = True, pinned: bool = False) -> int:
         """Keep a note and return its id.
 
         Remembering the same text again (ignoring case and spacing) returns
@@ -552,7 +584,12 @@ class Mind:
         the note had none. Kind and status stay as they were, except that an
         outdated note said again becomes current again. ``merge=False`` keeps
         a repeat with different fields as a note of its own.
+
+        ``pinned=True`` pins the note (see :meth:`pin`); a repeat pins the
+        note it repeats. A repeat without it leaves a pinned note pinned.
         """
+        if pinned:
+            tags = f"{tags} {PIN}" if isinstance(tags, str) else [*tags, PIN]
         note = _make(text, kind, subject, status, tags, source)
         with self._writing():
             if merge:
@@ -562,6 +599,8 @@ class Mind:
                     self._touch(same)
                     return same
             ref = self._cx.encode(note)
+            if note.pinned and self._pinned is not None:
+                self._pinned.add(ref.id)
             self._touch(ref.id)
             self._idlist = self._live = self._then = None
             if self._texts is not None:
@@ -595,6 +634,8 @@ class Mind:
             changes["status"] = note.status
         self._cx._encodings[nid] += 1  # said once more
         if changes:  # an update strengthens it as well
+            if "tags" in changes:
+                self._repin(nid, changes["tags"])
             self._cx.update(nid, **changes)
             self._then = None
             if "status" in changes:
@@ -884,6 +925,8 @@ class Mind:
             note = replace(old, **changes)
             if not note.text.strip():
                 raise ValueError("a note needs text")
+            if "tags" in changes:
+                self._repin(nid, changes["tags"])
             self._cx.update(nid, **changes)
             self._touch(nid)
             self._then = None
@@ -903,6 +946,8 @@ class Mind:
             nid = self._check(nid)
             note = self._note(nid)
             self._cx.forget(nid)
+            if self._pinned is not None:
+                self._pinned.discard(nid)
             self._idlist = self._live = self._then = None
             if self._texts is not None and self._texts.get(_norm(note.text)) == nid:
                 self._texts = None
@@ -948,10 +993,13 @@ class Mind:
         del ep.recent[:-LINK_WINDOW]
 
     def fade(self, below: float = 0.05) -> list[int]:
-        """Forget notes whose strength has faded below a level. Returns their ids."""
+        """Forget notes whose strength has faded below a level, except pinned
+        notes. Returns their ids."""
         with self._writing():
             now = self.clock()
-            gone = [nid for nid in self._ids() if self._cx._strength(nid, now) < below]
+            pins = self._pins()
+            gone = [nid for nid in self._ids()
+                    if nid not in pins and self._cx._strength(nid, now) < below]
             for nid in gone:
                 note = self._val(nid)
                 self._cx.forget(nid)
@@ -959,6 +1007,43 @@ class Mind:
                     self._index.drop(nid, note)
             self._idlist = self._live = self._then = self._texts = None
         return gone
+
+    # ----------------------------------------------------------------- pins
+    def pin(self, nid: int) -> Note:
+        """Pin a note so it is never lost to disuse: its strength stops
+        fading (it still grows when the note is used), :meth:`fade` and the
+        sleep pass never forget it, and the briefing lists it right after the
+        rules. For the rare note that matters a lot, like a deploy gotcha met
+        twice a year.
+
+        A pin is the tag "pinned", so it shows in the note's history, a repeat
+        keeps it, and recall can ask for pinned notes only (``tags="pinned"``).
+        Returns the note. Pinning a pinned note changes nothing.
+        """
+        self._fresh()
+        nid = self._check(nid)
+        note = self._val(nid)
+        if note.pinned:
+            return note
+        return self.update(nid, tags=f"{note.tags} {PIN}")
+
+    def unpin(self, nid: int) -> Note:
+        """Unpin a note: its strength starts fading again from where it is
+        now. Returns the note. Unpinning a note that is not pinned changes
+        nothing."""
+        self._fresh()
+        nid = self._check(nid)
+        note = self._val(nid)
+        if not note.pinned:
+            return note
+        return self.update(nid, tags=[t for t in note.tags.split() if t != PIN])
+
+    def pinned(self) -> list[Hit]:
+        """The pinned notes, strongest first. Nothing is strengthened."""
+        self._fresh()
+        now = self.clock()
+        ids = sorted(self._pins(), key=lambda i: (-self._cx._strength(i, now), i))
+        return [self._hit(i, self._val(i), 1.0, now) for i in ids]
 
     # ---------------------------------------------------------------- sleep
     def sleep(self, *, apply: bool = False, fade_below: float = 0.05, recurring_at: int = 3,
@@ -968,7 +1053,7 @@ class Mind:
         1. fold near repeats into the notes they repeat (``dedupe(near=True)``),
         2. forget faint notes: strength below ``fade_below`` (0.05 is about
            four months untouched), except rules, preferences, decisions,
-           people and open tasks, which never fade this way,
+           people, open tasks and pinned notes, which never fade this way,
         3. list notes said at least ``recurring_at`` times (counting the
            repeats folded into them) that are not rules or preferences yet,
            so they can be made rules. Their kind is not changed.
@@ -980,7 +1065,8 @@ class Mind:
         with (target.batch() if apply else contextlib.nullcontext()):
             folded = target.dedupe(near=True)
             now = target.clock()
-            keep = target._where(kind=one_of(*KEEP_KINDS)) | target._where(status="open")
+            keep = (target._where(kind=one_of(*KEEP_KINDS)) | target._where(status="open")
+                    | target._pins())
             faint = [i for i in target._ids()
                      if i not in keep and target._cx._strength(i, now) < fade_below]
             faded = [target._hit(i, target._val(i), 0.0, now) for i in faint]
@@ -1341,8 +1427,8 @@ class Mind:
                  since: Any = None) -> str:
         """What a new session should know first, in at most ``budget`` characters.
 
-        Rules and preferences come first, then open tasks, recent decisions,
-        and the strongest other notes. With ``subject``, only notes about it
+        Rules and preferences come first, then pinned notes, open tasks,
+        recent decisions, and the strongest other notes. With ``subject``, only notes about it
         are listed (its subject, ignoring case, or every word of it in the
         text), in the same order, and the header counts them; a short part of
         general rules and preferences follows if there is room (at most a
@@ -1368,11 +1454,13 @@ class Mind:
             scope = live
             head = f"Memory briefing: {len(live)} notes."
         mine = rules & scope
-        tasks = (self._where(status="open") | self._where(kind="task")) & scope - mine
-        decisions = self._where(kind="decision") & scope - mine - tasks
-        rest = scope - mine - tasks - decisions
+        pins = self._pins() & scope - mine
+        tasks = (self._where(status="open") | self._where(kind="task")) & scope - mine - pins
+        decisions = self._where(kind="decision") & scope - mine - pins - tasks
+        rest = scope - mine - pins - tasks - decisions
         sections = [
             ("Rules and preferences", mine, strength, budget),
+            ("Pinned", pins, strength, budget),
             ("Open tasks", tasks, changed, budget),
             ("Recent decisions", decisions, changed, budget),
             ("Other things to know", rest, strength, budget),
@@ -1531,6 +1619,7 @@ class Mind:
         with self._writing():
             d = self._cx.merge(branch._cx, prefer=prefer)
             self._stale = True
+            self._pinned = None  # the branch may have pinned or unpinned notes
         self._idlist = self._live = self._then = self._texts = None
         return {b: r.id for b, r in zip(new_on_branch, d.added)}
 

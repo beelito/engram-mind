@@ -58,7 +58,7 @@ PAGE = 2048  # values per page: a column with more is saved in pages, read one a
 LEVEL = 6  # zlib level for snapshots; saves appended later use 1, as they are small and frequent
 RECORDS = ("_pid", "_row", "_str", "_enc", "_touch", "_recalls", "_encodings", "_flags")
 SKIP = {"_stores", "_disk", "_dirty", "_pdirty", "_hnew", "_episode", "_kinds", "_where",
-        "_refpos", "_cache", "_rplans", "_rtypes", "_wgen", "_cache_mode", "clock", *RECORDS}  # the clock is not saved: open() takes one
+        "_refpos", "_cache", "_rplans", "_rtypes", "_wgen", "_cache_mode", "_frozen", "clock", *RECORDS}  # the clock is not saved: open() takes one
 SETTINGS = {"rebuild": "rebuild", "merge_repeats": "merge_repeats", "half_life": "half_life",
             "learning_rate": "learning_rate", "hebbian_rate": "hebbian_rate",
             "clock": "clock", "receptors": "_receptors", "cache": "cache_size"}

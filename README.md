@@ -112,7 +112,7 @@ included; `benchmarks/` has the runners so you can test on yours.
 
 ## Status
 
-A prototype (0.9.0): 261 tests pass, the file format may still change, and it
+A prototype (0.10.0): 270 tests pass, the file format may still change, and it
 has been used by one person so far. Python 3.10+. MIT license. Issues and
 ideas are welcome.
 
@@ -211,6 +211,8 @@ task = mind.remember("Fix the preview lag on the tablet", kind="task",
 mind.briefing("Comet")          # rules, open tasks, decisions, strongest facts
 mind.recall("preview lag")       # ranked by words and strength; strengthens hits
 mind.update(task, status="done") # the old version stays in its history
+mind.remember("Deploys fail if the cache volume is still mounted",
+              kind="gotcha", pinned=True)   # never fades
 mind.recall(subject="Comet", as_of="2026-12-01")   # what was true then
 with mind.session() as s:        # work in a branch, merge back at the end
     s.remember("Tried the beta on a second tablet", subject="Comet")
@@ -222,7 +224,17 @@ with mind.session() as s:        # work in a branch, merge back at the end
   with the question (see Meaning search below).
 - **Strength**: remembering a note again or recalling it makes it stronger;
   untouched notes fade (half-life 30 days by default). `fade()` forgets the
-  faintest.
+  faintest. Fading only lowers a note's rank; nothing is deleted unless you
+  call `fade()` or apply a sleep pass.
+- **Pins** (0.10): for a rare note that costs a lot when missed, like a
+  deploy gotcha you hit twice a year. `mind.pin(id)` (or
+  `remember(..., pinned=True)`) holds the note's strength where it is: it
+  still grows when the note is used, but never fades. `fade()` and the sleep
+  pass never forget a pinned note, and the briefing lists pinned notes right
+  after the rules. A pin is the tag `pinned`, so it shows in the note's
+  history, a repeat keeps it, and `recall(tags="pinned")` or
+  `mind.pinned()` lists them. `mind.unpin(id)` lets the note fade again from
+  where it is.
 - **Repeats merge**: remembering a text the memory already holds (ignoring
   case and spacing) strengthens that note and adds the new tags and source
   to it, instead of making a copy. Recall and the briefing also show each
@@ -251,7 +263,7 @@ with mind.session() as s:        # work in a branch, merge back at the end
   (or just drop it).
 - **Sleep pass** (0.8): `mind.sleep()` reports what one tidy-up would do:
   fold repeats, forget faint notes untouched for months (never rules,
-  preferences, decisions, people or open tasks) and list notes said often
+  preferences, decisions, people, open tasks or pinned notes) and list notes said often
   enough to become rules. `mind.sleep(apply=True)` does it.
 - **Imports**: `with mind.batch(): ...` or `mind.remember_many([...])` locks
   and saves once for the whole block and saves the word index at its end.
@@ -304,8 +316,10 @@ Claude Desktop, in `claude_desktop_config.json`:
 The server tells the client to call `briefing` at the start of a session,
 `recall` before saying it doesn't know, `remember` for durable facts, and
 `update` when a fact changes. Its tools: briefing, remember, recall, update,
-forget, history, changes, related, repeats, corrections, fold_repeats, sleep,
-start_plan, plan_changes, merge_plan and drop_plan. Folding, the sleep pass
+forget, pin, unpin, history, changes, related, repeats, corrections,
+fold_repeats, sleep, start_plan, plan_changes, merge_plan and drop_plan.
+`remember` takes `pinned`, and `update` with new tags keeps a pin (only
+`unpin` takes it off). Folding, the sleep pass
 and merging a plan happen only when the user asks. `examples/ai_session.py` shows two
 sessions sharing one memory.
 
@@ -323,7 +337,8 @@ Benchmarks: `benchmarks/` (speed, scale, and the AI memory and meaning tests).
 `engram.code`: one memory per git repository (inside `.git/engram/`), a
 briefing when a session starts, notes recalled before a file is edited, a log
 of each session, memory that follows git branches and merges, `known_at` for
-what was known at a commit, and fading of stale notes. See
+what was known at a commit, fading of stale notes, and pins (`pin`,
+`unpin`, or `remember` with `pinned`) for the gotchas that must never fade. See
 `claude-plugin/README.md` to install it (or upload
 `engram-memory-upload.zip` from the release in the Claude app's Upload a plugin
 screen), and `claude-plugin/simulate.py` for

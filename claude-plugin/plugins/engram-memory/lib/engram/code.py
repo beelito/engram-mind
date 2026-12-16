@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Iterable
 
-from .mind import Hit, Mind, _day
+from .mind import PIN, Hit, Mind, Note, _day
 
 STORE_NAME = "memory.engram"
 
@@ -310,13 +310,14 @@ class CodeMemory:
     # ----------------------------------------------------------- writing
     def remember(self, text: str, *, kind: str = "fact", files: Iterable[str] = (),
                  tags: Iterable[str] | str = (), subject: str = "", status: str = "",
-                 scope: str = "branch", source: str = "claude-code") -> tuple[int, bool]:
+                 scope: str = "branch", source: str = "claude-code",
+                 pinned: bool = False) -> tuple[int, bool]:
         """Keep a note about this repository. Returns (id, new).
 
         ``scope`` "branch" ties the note to the current branch (on the default
         branch that means everywhere); "shared" makes it seen on every branch
         at once. The same text remembered again strengthens the old note and
-        adds any new files to it.
+        adds any new files to it. ``pinned`` pins the note (see :meth:`pin`).
         """
         text = (text or "").strip()
         if not text:
@@ -325,6 +326,7 @@ class CodeMemory:
         status = (status or ("open" if kind == "task" else "active")).strip().lower()
         if isinstance(tags, str):
             tags = tags.replace(",", " ").split()
+        tags = [*tags, PIN] if pinned else list(tags)
         paths = sorted({self.repo.rel(f) for f in files if str(f).strip()})
         for old in self.mind.recall(text, kind=kind, limit=5, reinforce=False):
             if old.note.text.strip().lower() == text.lower() and self._visible(
@@ -351,7 +353,8 @@ class CodeMemory:
 
     def update(self, nid: int, *, files: Iterable[str] | None = None,
                tags: Iterable[str] | str | None = None, **changes: Any) -> None:
-        """Change a note. ``files`` and ``tags`` replace the old ones when given."""
+        """Change a note. ``files`` and ``tags`` replace the old ones when given;
+        new tags keep a pin (only :meth:`unpin` takes it off)."""
         changes = {k: v for k, v in changes.items() if v not in (None, "")}
         if files is not None or tags is not None:
             old = self.mind.get(nid).note.tags.split()
@@ -364,6 +367,8 @@ class CodeMemory:
                 keep += [t for t in old if not _PLAIN.match(t)]
             else:
                 keep += list(tags.replace(",", " ").split() if isinstance(tags, str) else tags)
+                if PIN in old and PIN not in keep:
+                    keep.append(PIN)
             changes["tags"] = keep
         if not changes:
             raise ValueError("give at least one field to change")
@@ -439,6 +444,16 @@ class CodeMemory:
                 break
         return _day(t), out
 
+    def pin(self, nid: int) -> Note:
+        """Pin a note: it keeps its strength, is never forgotten for fading,
+        and the briefing lists it after the rules, on every branch it is seen
+        on. For a rare trap that costs a lot, like a deploy gotcha."""
+        return self.mind.pin(nid)
+
+    def unpin(self, nid: int) -> Note:
+        """Unpin a note: its strength starts fading again from where it is now."""
+        return self.mind.unpin(nid)
+
     def history(self, nid: int) -> list[dict[str, Any]]:
         return self.mind.history(nid)
 
@@ -456,9 +471,11 @@ class CodeMemory:
                     "with the engram remember tool are kept for later sessions.")
         kind = lambda s: s.hit.note.kind  # noqa: E731
         rules = [s for s in notes if kind(s) in RULE_KINDS]
-        tasks = [s for s in notes if s not in rules and (kind(s) == "task"
-                                                         or s.hit.note.status == "open")]
-        taken = {id(s) for s in rules + tasks}
+        pins = [s for s in notes if s.hit.note.pinned and kind(s) not in RULE_KINDS]
+        taken = {id(s) for s in rules + pins}
+        tasks = [s for s in notes if id(s) not in taken and (kind(s) == "task"
+                                                             or s.hit.note.status == "open")]
+        taken |= {id(s) for s in tasks}
         decisions = [s for s in notes if kind(s) == "decision" and id(s) not in taken]
         gotchas = [s for s in notes if kind(s) == "gotcha" and id(s) not in taken]
         sessions = [s for s in notes if kind(s) == "session"]
@@ -469,6 +486,7 @@ class CodeMemory:
         strong = lambda s: -s.hit.strength  # noqa: E731
         sections = [
             ("Rules and conventions", sorted(rules, key=strong)),
+            ("Pinned", sorted(pins, key=strong)),
             ("Open tasks", sorted(tasks, key=recent)),
             ("Recent decisions", sorted(decisions, key=recent)),
             ("Gotchas", sorted(gotchas, key=strong)),

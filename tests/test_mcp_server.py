@@ -36,9 +36,9 @@ def test_initialize_and_list_tools(server):
     assert rpc(server, "initialize", {"protocolVersion": "1999-01-01"})["result"][
         "protocolVersion"] == "2025-11-25"
     names = [t["name"] for t in rpc(server, "tools/list")["result"]["tools"]]
-    assert names == ["briefing", "remember", "recall", "update", "forget", "history", "changes",
-                     "related", "repeats", "corrections", "fold_repeats", "sleep", "start_plan",
-                     "plan_changes", "merge_plan", "drop_plan"]
+    assert names == ["briefing", "remember", "recall", "update", "forget", "pin", "unpin",
+                     "history", "changes", "related", "repeats", "corrections", "fold_repeats",
+                     "sleep", "start_plan", "plan_changes", "merge_plan", "drop_plan"]
     assert all(t["inputSchema"]["type"] == "object" for t in TOOLS)
     assert server.handle({"jsonrpc": "2.0", "method": "notifications/initialized"}) is None
     assert rpc(server, "nope")["error"]["code"] == -32601
@@ -119,7 +119,7 @@ def test_official_mcp_client(tmp_path):
         async with stdio_client(params) as (r, w):
             async with mcp.ClientSession(r, w) as s:
                 await s.initialize()
-                assert len((await s.list_tools()).tools) == 16
+                assert len((await s.list_tools()).tools) == 18
                 await s.call_tool("remember", {"text": "Nova targets smartwatches", "subject": "Nova"})
                 res = await s.call_tool("recall", {"query": "smartwatch"})
                 return res.content[0].text

@@ -302,8 +302,8 @@ def test_server_tools(repo):
         assert init["result"]["serverInfo"]["name"] == "engram"
         names = [t["name"] for t in s.handle({"jsonrpc": "2.0", "id": 1,
                                               "method": "tools/list"})["result"]["tools"]]
-        assert names == ["briefing", "remember", "recall", "known_at", "update", "forget",
-                         "history"]
+        assert names == ["briefing", "remember", "recall", "known_at", "update", "pin",
+                         "unpin", "forget", "history"]
         r = call(s, "remember", text="Embroidery files use DST as the default.",
                  kind="decision", files=["lib/io/dst.dart"])
         nid = r["structuredContent"]["id"]

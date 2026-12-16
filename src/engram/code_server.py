@@ -4,7 +4,7 @@ Run it with ``python -m engram.code_server --project DIR``. It keeps one store
 per git repository (inside ``.git/engram/``) and knows the current branch on
 every call, so switching branches mid-session just works.
 
-Tools: briefing, remember, recall, known_at, update, forget, history.
+Tools: briefing, remember, recall, known_at, update, pin, unpin, forget, history.
 """
 from __future__ import annotations
 
@@ -27,6 +27,9 @@ branch are seen only on that branch until it is merged.
 - Before saying you don't know something about this codebase's history, call
   `recall`. `known_at` shows what was known at a commit.
 - When a note stops being true, `update` it (status "outdated" or new text).
+- When the user says a note must never be lost (a rare trap that costs a lot,
+  like a deploy gotcha), `pin` it or pass `pinned` to `remember`. Pinned notes
+  never fade and the briefing lists them. `unpin` only when the user asks.
 """
 
 _FILES = {"type": "array", "items": {"type": "string"},
@@ -60,6 +63,8 @@ TOOLS: list[dict[str, Any]] = [
             "scope": {"type": "string", "enum": ["branch", "shared"],
                       "description": "branch (default): seen on this branch until it is "
                                      "merged; shared: seen on every branch now"},
+            "pinned": {"type": "boolean",
+                       "description": "Pin it so it never fades (see pin). Default false"},
         }},
         "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
@@ -96,6 +101,24 @@ TOOLS: list[dict[str, Any]] = [
             "status": _STATUS, "subject": {"type": "string"}, "files": _FILES, "tags": _TAGS,
         }},
         "annotations": {"readOnlyHint": False, "destructiveHint": False},
+    },
+    {
+        "name": "pin", "title": "Pin a note",
+        "description": "Pin a note so it is never lost to disuse: its strength stops fading, "
+                       "it is never forgotten for fading, and the briefing lists it after the "
+                       "rules. For rare notes that cost a lot when missed. recall with tags "
+                       "[\"pinned\"] lists pinned notes.",
+        "inputSchema": {"type": "object", "required": ["id"],
+                        "properties": {"id": {"type": "integer"}}},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
+    },
+    {
+        "name": "unpin", "title": "Unpin a note",
+        "description": "Unpin a note: its strength starts fading again from where it is now. "
+                       "Only when the user asks.",
+        "inputSchema": {"type": "object", "required": ["id"],
+                        "properties": {"id": {"type": "integer"}}},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True},
     },
     {
         "name": "forget", "title": "Forget a note",
@@ -140,7 +163,8 @@ class CodeServer(Server):
         self.mem = mem
         self.tools = {"briefing": self.briefing, "remember": self.remember,
                       "recall": self.recall, "known_at": self.known_at,
-                      "update": self.update, "forget": self.forget,
+                      "update": self.update, "pin": self.pin, "unpin": self.unpin,
+                      "forget": self.forget,
                       "history": self.history}
 
     def briefing(self, a: dict) -> tuple[str, dict]:
@@ -157,13 +181,16 @@ class CodeServer(Server):
         nid, new = self.mem.remember(text, kind=a.get("kind") or "fact",
                                      files=_list(a.get("files")), tags=_list(a.get("tags")),
                                      subject=a.get("subject") or "",
-                                     status=a.get("status") or "", scope=scope)
+                                     status=a.get("status") or "", scope=scope,
+                                     pinned=a.get("pinned") is True)
         branch = self.mem.repo.branch()
         where = ""
         if branch and scope == "branch" and branch != self.mem.repo.default_branch():
             where = f" It stays with branch {branch} until that branch is merged."
         msg = f"Remembered as #{nid}.{where}" if new else \
             f"Already remembered as #{nid}; it is now stronger."
+        if a.get("pinned") is True:
+            msg += " It is pinned."
         return msg, {"id": nid, "new": new}
 
     def recall(self, a: dict) -> tuple[str, dict]:

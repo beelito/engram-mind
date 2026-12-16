@@ -16,6 +16,9 @@ Long-term memory for each git repository you work in with Claude Code.
 - **Fading:** untouched notes lose strength (half-life 30 days) and sink in the
   briefing; recalled notes get stronger. Only the newest 5 session logs per
   branch stay active.
+- **Pins:** a rare note that costs a lot when missed, like a deploy gotcha you
+  hit twice a year, can be pinned. A pinned note never fades, is never
+  forgotten for fading, and is listed right after the rules in the briefing.
 
 Everything stays on your computer: one file per repository at
 `.git/engram/memory.engram`, never committed. It needs Python 3.10 or newer and
@@ -42,6 +45,7 @@ words only.
 
 ## Tools
 
-`briefing`, `remember` (text, kind, files, tags, scope), `recall` (query,
-kind, files, all_branches), `known_at` (commit), `update`, `forget`, `history`.
+`briefing`, `remember` (text, kind, files, tags, scope, pinned), `recall`
+(query, kind, files, all_branches), `known_at` (commit), `update`, `pin`,
+`unpin`, `forget`, `history`.
 The bundled `memory` skill tells Claude when to use them.

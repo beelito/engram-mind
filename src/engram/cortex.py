@@ -171,6 +171,9 @@ class Cortex:
     def _reset_caches(self) -> None:
         """Start with no recalled objects and no rebuild plans kept."""
         self.__dict__.setdefault("cache_size", 4096)
+        # Set by Mind: a function returning the records whose strength does not
+        # decay (pinned notes). Not saved; whoever opens the store sets it again.
+        self.__dict__.setdefault("_frozen", None)
         self._cache: dict[int, tuple] = {}  # eid -> (object, write count or None, safe)
         self._rplans: dict[int, tuple] = {}  # shape -> how to rebuild it quickly
         self._rtypes: dict[type, Receptor] = {}  # class -> the built-in receptor for it
@@ -363,7 +366,8 @@ class Cortex:
 
     # -------------------------------------------------------------- strength
     def _strength(self, eid: int, now: float | None = None) -> float:
-        if self.half_life is None:
+        frozen = self._frozen
+        if self.half_life is None or (frozen is not None and eid in frozen()):
             return self._str[eid]
         now = self.clock() if now is None else now
         return self._str[eid] * 0.5 ** (max(0.0, now - self._touch[eid]) / self.half_life)
@@ -1458,6 +1462,7 @@ class Cortex:
         d["_kinds"] = dict(self._kinds)
         d["_where"], d["_refpos"] = {}, {}
         d["_episode"], d["_base"] = None, None
+        d["_frozen"] = None  # a branch's owner says what it pins
         d["_disk"] = d["_dirty"] = d["_pdirty"] = None
         d["_hnew"] = {}
         d["_token"] = uuid.uuid4().hex
@@ -1697,6 +1702,7 @@ class Cortex:
         lookups and the parent links are rebuilt on load."""
         state = self.__dict__.copy()
         state["_episode"] = None
+        state.pop("_frozen", None)
         state["_disk"] = state["_dirty"] = state["_pdirty"] = None
         state["_hnew"] = {}
         state["_kinds"] = {}  # classes are found again by name
