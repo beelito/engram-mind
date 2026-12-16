@@ -1,0 +1,41 @@
+{
+  "name": "engram-memory",
+  "displayName": "Engram memory",
+  "version": "0.3.0",
+  "description": "Long-term memory for each git repository: a briefing when a session starts, notes recalled before a file is edited, session logs saved at the end, memory that follows git branches, time travel by commit, and fading of stale notes. One local file per repository, kept inside its .git folder.",
+  "author": {
+    "name": "beelito"
+  },
+  "license": "MIT",
+  "keywords": [
+    "memory",
+    "git",
+    "context",
+    "notes"
+  ],
+  "userConfig": {
+    "python_command": {
+      "type": "string",
+      "title": "Python command",
+      "description": "The Python 3.10 or newer program that runs the memory: python3 on macOS and Linux, python or py on Windows.",
+      "default": "python3",
+      "required": true
+    },
+    "nudge": {
+      "type": "boolean",
+      "title": "Ask Claude to save notes",
+      "description": "Once per session, when Claude edited 3 or more files and saved nothing, ask it to save decisions, gotchas and open work before it stops.",
+      "default": true
+    },
+    "meaning_model": {
+      "type": "string",
+      "title": "Meaning search model",
+      "description": "Optional. Lets recall find notes by meaning, not only shared words. Leave empty for words only. fastembed (needs: pip install fastembed; downloads a 70 MB model once) or ollama:nomic-embed-text (needs a running Ollama). Vectors are kept next to the memory file.",
+      "default": "",
+      "required": false
+    }
+  },
+  "network": {
+    "hosts": []
+  }
+}

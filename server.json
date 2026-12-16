@@ -1,0 +1,23 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.beelito/engram",
+  "title": "Engram memory",
+  "description": "Brain-style long-term memory: notes strengthen and fade, link up, and keep full history.",
+  "repository": {
+    "url": "https://github.com/beelito/engram",
+    "source": "github"
+  },
+  "version": "0.9.0",
+  "packages": [
+    {
+      "registryType": "pypi",
+      "identifier": "engram-mind",
+      "version": "0.9.0",
+      "runtimeHint": "uvx",
+      "transport": { "type": "stdio" },
+      "packageArguments": [
+        { "type": "named", "name": "--store", "value": "~/.engram/memory.engram", "description": "Memory file" }
+      ]
+    }
+  ]
+}

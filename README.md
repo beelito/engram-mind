@@ -1,0 +1,310 @@
+# Engram
+
+<!-- mcp-name: io.github.beelito/engram -->
+
+Long-term memory for AI agents, modeled loosely on how the brain stores and
+recalls memories: notes get stronger when they are used and fade when they
+are not, notes used together get linked, and every change is kept, so you can
+ask what was true on any past day. It runs locally, has no required
+dependencies, and plugs into Claude Code, Claude Desktop or any MCP client.
+
+```
+pip install engram-mind            # the package; you import it as engram
+pip install "engram-mind[meaning]" # adds meaning search (fastembed + numpy)
+claude mcp add --scope user engram -- uvx engram-mind --store ~/.engram/memory.engram
+```
+
+## Does it help?
+
+### On public memory benchmarks
+
+Retrieval only: did Engram put the right part of the history in front of the
+model? No answers are generated or judged. Scripts are in `benchmarks/public/`;
+the data is not included (download links are in each script).
+
+**[LongMemEval](https://github.com/xiaowu0162/LongMemEval)-S** (MIT): 470
+questions, each over its own history of about 50 chat sessions (about 490
+turns). Each session is one note, remembered at its session's date, and the
+question is asked at its own date. Sessions are ranked by their first note in
+the results.
+
+| | Some answer session in top 5 | All answer sessions in top 5 | All in top 10 | NDCG@10 |
+|---|---|---|---|---|
+| Engram, words only | **97.7%** | **86.4%** | **91.7%** | **0.912** |
+| Plain BM25 over the same sessions (ours) | 97.2% | 83.2% | 90.4% | 0.903 |
+| BM25, published by agentmemory (Oct 2026) | 96.2% | 84.7% | | |
+
+(One note per turn instead scores 96.4% and 84.5%.)
+It is weakest on questions that need several sessions (74% have every answer
+session in the top 5) and on preference questions (87%).
+
+**[LoCoMo](https://github.com/snap-research/locomo)** (CC BY-NC 4.0): 10 very
+long conversations, 1,536 questions with marked evidence turns. Share of the
+evidence turns found in the top k:
+
+| | R@5 | R@10 | R@25 | R@50 |
+|---|---|---|---|---|
+| Engram, words only | 50.9 | 58.4 | 67.7 | 74.2 |
+| Plain BM25 (ours) | 49.2 | 55.6 | 64.9 | 69.3 |
+| Engram + fastembed (bge-small, 33M, CPU) | 56.8 | 66.7 | 77.2 | 83.1 |
+| DRAGON retriever, from the LoCoMo paper | 58.8 | 67.5 | 79.9 | 84.8 |
+
+On LoCoMo, word search alone falls well short of a trained retriever; with a
+small local model Engram comes within about 2 points of the paper's
+retriever. Multi-hop questions are the hardest for every method.
+
+### On one real project's notes
+
+A Markdown vault of 3,109 files (5.4 MB),
+with 143 commits of history, loaded into Engram as about 47,000 notes. The
+same 60 questions went to Engram and to an agent that greps the folder and
+reads whole files. "Right" means the answer was in the text the model would
+see; tokens are characters / 4.
+
+| Question type | Engram | Engram, top 40 | grep + read files |
+|---|---|---|---|
+| Facts as they stand (30) | 24 right, ~510 tokens | 28 right, ~2,800 tokens | 28 right, ~33,600 tokens |
+| What the notes said on a past day (12) | 9 right, 0 misleading, ~480 tokens | | 8 right, 10 misleading, ~41,700 tokens |
+| Facts that changed over time (12) | 5 right | 5 right | 9 right, 5 misleading, ~43,000 tokens |
+
+So Engram's top 40 matches the file-reading agent's score with about 1/12 of
+the tokens, its default answer gets most of them with about 1/65, and it gives
+far fewer stale answers about the past. It is weaker on facts that changed many times, where
+reading whole files still finds more. A plain BM25 search over the files does
+about as well as Engram on today's facts; Engram's edge is history, strength
+and the session briefing. Searching takes about 2 ms at 3,000 notes.
+
+**Meaning search** (0.9, optional) finds notes worded differently from the
+question. With the small fastembed model (bge-small-en-v1.5), on hand-written
+paraphrase questions:
+
+| Notes | First result right, words only | With meaning search |
+|---|---|---|
+| Plain-language notes, 2,710 notes (20 questions) | 2 | 7 |
+| Code-heavy project notes, 47,103 notes (22 questions) | 7 | 7 |
+
+It helps a lot on everyday notes and barely at all on code-heavy ones, where
+exact names already match. Embedding 47,000 notes took about 90 minutes on a
+shared cloud CPU; it happens once, and only changed notes are embedded again.
+
+The question sets for these two come from the author's own notes and are not
+included; `benchmarks/` has the runners so you can test on yours.
+
+## Status
+
+A prototype (0.9.0): 261 tests pass, the file format may still change, and it
+has been used by one person so far. Python 3.10+. MIT license. Issues and
+ideas are welcome.
+
+## Under the hood: the cortex
+
+Engram is built on a brain-inspired store for Python objects. It never keeps the object you
+give it. It learns the object's generic **shape** once (`Dog(breed, name)`)
+and keeps a **record** of the specific values that fire through that shape
+(`"pitbull", "Rex"`). Recall reads the record and calls the class's
+constructor with those values to recreate the object. The same shape can make
+new ones.
+
+```python
+from engram import Cortex
+
+brain = Cortex()
+rex = brain.encode(Dog("pitbull", "Rex", 3))
+
+brain.record(rex)   # {'class': '__main__:Dog', 'fields': ['breed', 'name', 'age'],
+                    #  'types': ['str', 'str', 'int'], 'values': ['pitbull', 'Rex', 3]}
+brain.recall(rex)                       # Dog('pitbull', 'Rex', 3), a new object
+brain.imagine(rex, name="Max")          # Dog('pitbull', 'Max', 3)
+brain.imagine(Dog, breed="husky", name="Koda", age=1)
+brain.remember(breed="pitbull")         # partial cue brings back the whole memory
+
+brain.update(rex, age=4)                # keeps only the field that changed
+brain.recall(rex, as_of=1)              # Dog('pitbull', 'Rex', 3), the first version
+brain.history(rex)                      # each version, when, and what it changed
+
+brain.find(Dog, breed="pitbull", age__gt=3)   # every match, rarest condition first
+brain.find(Dog, age=between(2, 5))
+
+branch = brain.fork()                   # change a copy, compare it, merge it back
+branch.update(rex, name="Max")
+branch.diff()                           # Diff(changed={rex: {'name': ('Rex', 'Max')}})
+brain.merge(branch)
+
+brain.save("dogs.engram")               # later saves append only what changed
+brain = Cortex.open("dogs.engram")      # maps the file: opens in under a millisecond
+```
+
+- **Pathway**: the generic shape. Class name, field order, field types. Learned once.
+- **Engram**: one record. The pathway id plus the values. Strings, numbers,
+  booleans and None are kept as themselves; dates, decimals, enums and other
+  simple types as strings. Nested objects are their own records.
+- **Cortex**: the store. Encodes, recalls, makes variations, completes partial
+  cues, links memories, strengthens and lets them fade.
+- **Time travel**: `update()` keeps a new version of a record by storing only
+  the fields that changed. `recall(ref, as_of=...)` rebuilds any version, by
+  number (1, 2, ... or -1 for the one before) or by time (a float or datetime).
+- **Compact storage**: records are not Python objects. Each shape packs its
+  records field by field: one small code per value in a packed array, and each
+  distinct value once. 50,000 five-field rows take about 12 MB, down from 59 MB in 0.2.
+- **Bitmap index**: values held by several records keep a compressed bitmap of
+  their rows (Roaring, with `pyroaring`), so a strict search on several fields
+  is a few bitmap ANDs: 0.2 ms instead of 26 ms for 50,000 rows.
+- **Searches**: `find()` takes equal, range (`gt`, `between`, or `age__gt=3`)
+  and `one_of` conditions, and dotted names for nested records. The planner
+  starts from the condition that keeps the fewest records.
+- **Branches**: `fork()`, `diff()` and `merge()`, built on time travel. Merging
+  takes changes field by field and stops on real conflicts.
+- **Files**: `save()` writes one append-only file; `Cortex.open()` maps it, so
+  columns are used straight from the file and loaded only when touched.
+- **Fast recall**: each shape gets a rebuild plan the first time it is
+  recalled, so a recall reads the row and calls the constructor directly:
+  about 1 µs, down from 6 µs in 0.4. Objects that cannot change (frozen
+  dataclasses, named tuples, tuples, frozensets) are kept in a small cache
+  (`Cortex(cache=4096)`, the default) and come back in about 0.3 µs.
+  `recall(ref, shared=True)` uses the cache for any object, for callers that
+  promise not to change what they get. Any change to a record clears its entry.
+- **Ranges stay ready**: the sorted order behind range searches is patched
+  after updates, new records and forgets instead of being built again, so the
+  first range after a change takes 0.2 ms instead of 14 to 33 ms.
+- **Optional speed-ups**: `pip install pyroaring` for compressed bitmaps, and
+  the Rust core in `core/` (`maturin build --release`, then install the wheel)
+  for the loops over whole columns. Without them engram uses pure-Python
+  versions with the same results. `engram.backends()` says which are in use;
+  `ENGRAM_PURE=1` turns both off.
+
+## A memory for AI sessions
+
+`engram.Mind` is a long-term memory for AI assistants built on a cortex, and
+`engram-mcp` serves it over the Model Context Protocol (MCP), so any MCP
+client (Claude Code, Claude Desktop and others) can use it. Each memory is a
+`Note`: one sentence plus its kind (fact, preference, rule, decision, task,
+person, event, idea), subject, status (active, open, done, outdated), tags and
+source.
+
+```python
+from engram import Mind
+
+mind = Mind("~/.engram/memory.engram")
+mind.remember("Wants replies short, with the answer first", kind="preference")
+task = mind.remember("Fix the preview lag on the tablet", kind="task",
+                     subject="Comet", status="open")
+mind.briefing("Comet")          # rules, open tasks, decisions, strongest facts
+mind.recall("preview lag")       # ranked by words and strength; strengthens hits
+mind.update(task, status="done") # the old version stays in its history
+mind.recall(subject="Comet", as_of="2026-12-01")   # what was true then
+with mind.session() as s:        # work in a branch, merge back at the end
+    s.remember("Tried the beta on a second tablet", subject="Comet")
+```
+
+- **Briefing**: what a new session should read first, inside a size budget.
+- **Recall**: exact filters (bitmaps) plus word ranking (BM25), mixed with
+  strength. With a meaning model it also finds notes that share no words
+  with the question (see Meaning search below).
+- **Strength**: remembering a note again or recalling it makes it stronger;
+  untouched notes fade (half-life 30 days by default). `fade()` forgets the
+  faintest.
+- **Repeats merge**: remembering a text the memory already holds (ignoring
+  case and spacing) strengthens that note and adds the new tags and source
+  to it, instead of making a copy. Recall and the briefing also show each
+  text once. `mind.dedupe()` folds the copies an older store already holds.
+- **Near repeats** (0.7): `mind.similar()` lists notes that say the same
+  thing in other words; `mind.dedupe(near=True)` folds them, keeping every
+  wording in the kept note's history. A changed number, day, "not" or name
+  keeps two notes apart. Nothing is folded unless you ask.
+- **Linked recall** (0.8): inside `with mind.episode():` notes remembered,
+  updated or recalled together get linked, more strongly each episode they
+  meet. Recall then also brings up notes linked to its best matches, even
+  with no shared words, marked `via` ("linked to #12"). The MCP server makes
+  each session an episode. `mind.link(a, b)` links by hand.
+- **Corrections** (0.8): `mind.corrections()` lists pairs where a newer note
+  looks like a correction of an older one (one detail changed);
+  `mind.corrects(id)` checks one note. Nothing is changed: mark the older
+  note outdated if it really is replaced. Notes that start with a section
+  label like `[Handoff > Next]` are compared only within the same section,
+  and table rows are skipped, so a journal's repeated template lines are
+  not flagged (0.8.1).
+- **What changed** (0.8): `mind.changes(since)` sorts notes into new,
+  changed, done and outdated. `mark_seen()` / `last_seen()` keep when the last
+  session began, and `briefing(since=...)` opens with what changed.
+- **Plans** (0.8): `plan = mind.branch()` is a copy to change freely;
+  `mind.diff(plan)` shows its changes and `mind.merge(plan)` brings them back
+  (or just drop it).
+- **Sleep pass** (0.8): `mind.sleep()` reports what one tidy-up would do:
+  fold repeats, forget faint notes untouched for months (never rules,
+  preferences, decisions, people or open tasks) and list notes said often
+  enough to become rules. `mind.sleep(apply=True)` does it.
+- **Imports**: `with mind.batch(): ...` or `mind.remember_many([...])` locks
+  and saves once for the whole block and saves the word index at its end.
+  One `remember` on its own is still saved before it returns.
+- **Compaction**: `mind.compact()` rewrites the file without forgotten notes
+  and old saves; call it after forgetting many notes. It also happens by
+  itself once appended saves outgrow the rest of the file.
+- **Subject briefing**: `briefing("Northside")` lists only notes about it,
+  counts them in its header, and adds general rules after, if there is room.
+- **Shared file**: several sessions can use one file at once. Each reads the
+  file again when another has written, and writes hold a lock.
+- **Fast at scale** (0.6): search skips notes that cannot make the top
+  results, `as_of` uses a time index, and the word index is saved beside the
+  file as `memory.engram.words` so opening does not rebuild it (delete it
+  any time; it is rebuilt on the next search). Text and indexes are stored
+  compressed and read in pieces: about 0.1 s to open and answer at 150,000
+  notes. Files from 0.4 and 0.5 open as they are.
+
+- **Meaning search** (0.9): `Mind(path, embed=embedder("fastembed"))`
+  mixes word matches with meaning matches, half and half by default
+  (`meaning_weight=`). Each note is embedded once; vectors are kept in
+  `<store>.vectors` and a note is embedded again only when its text
+  changes. Engram ships no model. Ready-made embedders in `engram.meaning`:
+  `fastembed` (`pip install fastembed`, CPU, about 70 MB model),
+  `st:MODEL` (sentence-transformers) and `ollama:MODEL` (a running Ollama,
+  no Python package). `python -m engram.meaning STORE --embed fastembed`
+  embeds every note ahead of time. Search uses numpy when it is installed.
+
+### Connect it to an AI client
+
+Install once on the computer that runs the client:
+
+```
+pip install engram-mind
+```
+
+Claude Code (for every project):
+
+```
+claude mcp add --scope user engram -- engram-mcp --store ~/.engram/memory.engram
+```
+
+Claude Desktop, in `claude_desktop_config.json`:
+
+```json
+{"mcpServers": {"engram": {"command": "engram-mcp",
+                           "args": ["--store", "/home/you/.engram/memory.engram"]}}}
+```
+
+The server tells the client to call `briefing` at the start of a session,
+`recall` before saying it doesn't know, `remember` for durable facts, and
+`update` when a fact changes. Its tools: briefing, remember, recall, update,
+forget, history, changes, related, repeats, corrections, fold_repeats, sleep,
+start_plan, plan_changes, merge_plan and drop_plan. Folding, the sleep pass
+and merging a plan happen only when the user asks. `examples/ai_session.py` shows two
+sessions sharing one memory.
+
+For meaning search add `--embed fastembed` (or `--embed ollama:nomic-embed-text`,
+or set `ENGRAM_EMBED`). If the model can't be loaded the server says why on
+stderr and keeps working by words alone.
+
+See `examples/demo.py`. Tests: `python -m pytest`.
+
+Benchmarks: `benchmarks/` (speed, scale, and the AI memory and meaning tests).
+
+## A Claude Code plugin: memory per repository
+
+`claude-plugin/` holds `engram-memory`, a Claude Code plugin built on
+`engram.code`: one memory per git repository (inside `.git/engram/`), a
+briefing when a session starts, notes recalled before a file is edited, a log
+of each session, memory that follows git branches and merges, `known_at` for
+what was known at a commit, and fading of stale notes. See
+`claude-plugin/README.md` to install it (or upload
+`engram-memory-upload.zip` from the release in the Claude app's Upload a plugin
+screen), and `claude-plugin/simulate.py` for
+the simulated sessions that test it.

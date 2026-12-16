@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "engram": {
+      "command": "${user_config.python_command}",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/scripts/server.py",
+        "--project",
+        "${CLAUDE_PROJECT_DIR}",
+        "--embed",
+        "${user_config.meaning_model}"
+      ]
+    }
+  }
+}

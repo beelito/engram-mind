@@ -1,0 +1,668 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How Engram works</title>
+<meta name="claude:search" content="A technical explainer of every algorithm in Engram, a brain-inspired memory library for AI assistants. Each section pairs a looping animated diagram with the formula, pseudocode and cost: strength decay, BM25 ranking with MaxScore, reverse-delta history, near-repeat detection, linked recall by spreading activation, corrections, changes since last session, branch and three-way merge, and a sleep pass. Sky blue and orange diagrams, like an algorithms course page.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600&family=Outfit:wght@600&display=swap">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#0b1726);--ink:light-dark(#10223a,#e8f1fa);--mute:light-dark(#4b6077,#a3b7cb);--card:light-dark(#ffffff,#12243a);--soft:light-dark(#eaf5fc,#102a44);--line:light-dark(#c4d3e1,#30496a);--band:light-dark(#4fb3e8,#103a5c);--sky:#4fb3e8;--acc:#ff7a1a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip;-webkit-text-size-adjust:100%}
+.band{padding-block:clamp(28px,4vw,64px);padding-left:max(5vw,16px,env(safe-area-inset-left,0px));padding-right:max(5vw,16px,env(safe-area-inset-right,0px))}
+.in{max-width:1240px;margin:0 auto}
+header.band{background:var(--band)}
+h1,h2{font-family:Outfit,Inter,sans-serif;font-weight:600;line-height:1.08;margin:0 0 .4em}
+h1{font-size:clamp(34px,5vw,52px)}
+h2{font-size:clamp(25px,3vw,34px)}
+.lead{font-size:17px;max-width:66ch;margin:0 0 20px}
+.scroll{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin:0 0 24px;scrollbar-width:none}
+.scroll a{flex:none;color:var(--ink);text-decoration:none;font-size:15px;background:light-dark(#ffffffcc,#0b1726aa);border-radius:999px;padding:10px 14px;min-height:44px;display:flex;align-items:center}
+.scroll a:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+html{scroll-padding-top:16px}
+.part{background:var(--ink);color:var(--bg)}
+.part h2{margin:0}.part p{margin:.4em 0 0;max-width:66ch}
+.feat{display:grid;grid-template-columns:minmax(0,5fr) minmax(0,6fr);grid-template-rows:auto 1fr;grid-template-areas:"head fig" "body fig";column-gap:clamp(24px,4vw,56px);align-items:start}
+.head{grid-area:head}.body{grid-area:body}
+.feat p{margin:0 0 .8em;max-width:62ch}
+.n{display:inline-block;font:600 15px/1 Inter,sans-serif;background:var(--acc);color:#10223a;border-radius:999px;padding:7px 12px;margin-bottom:14px}
+section.alt{background:var(--soft)}
+pre{overflow-x:auto;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px;font:14px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;margin:0 0 14px}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:.92em;overflow-wrap:anywhere}
+.cost{font-size:15px;border-left:4px solid var(--acc);padding-left:12px}
+figure{grid-area:fig;margin:0;background:var(--card);border:1px solid var(--line);border-radius:16px;padding:16px;position:sticky;top:16px}
+figcaption{font-size:14px;color:var(--mute);margin-top:8px;max-width:420px;margin-inline:auto}
+svg{display:block;width:100%;max-width:420px;height:auto;margin:0 auto;font-family:Inter,system-ui,sans-serif}
+.hero{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:clamp(24px,4vw,56px);align-items:start}
+.hero figure{position:static}
+.foot{font-size:14px;color:var(--mute)}
+@media(max-width:860px){
+ .feat,.hero{grid-template-columns:minmax(0,1fr);grid-template-rows:auto;grid-template-areas:"head" "fig" "body"}
+ figure{position:static;margin:0 0 20px;padding:10px 10px 8px;border-radius:12px}
+ pre{font-size:13px;padding:10px 12px}
+ .lead{font-size:16px}
+}
+/* drawing */
+.t{font-size:15px;fill:var(--ink)}.tm{font-size:14px;fill:var(--ink)}.s{font-size:13.5px;fill:var(--mute)}.th{font-weight:600}.ac{fill:var(--acc);font-weight:600;font-size:14px}.mono{font-family:ui-monospace,Menlo,Consolas,monospace}
+.card{fill:var(--card);stroke:var(--line);stroke-width:1.5}
+.box{fill:var(--soft);stroke:var(--line);stroke-width:1.5}
+.pill{fill:var(--soft);stroke:var(--sky);stroke-width:1.5}
+.ring{fill:none;stroke:var(--acc);stroke-width:3}
+.link{stroke:var(--sky);stroke-width:5;stroke-linecap:round;fill:none}
+.lnk2{stroke:var(--acc);stroke-width:3;fill:none}
+.arr{stroke:var(--ink);stroke-width:1.6;fill:none}
+.dash{stroke:var(--mute);stroke-width:1.5;stroke-dasharray:4 5;fill:none}
+.badge{fill:var(--acc)}.bt{fill:#10223a;font-size:14px;font-weight:600}
+.bar{fill:var(--sky)}.barg{fill:var(--line)}
+.spark{fill:var(--acc)}
+.main{stroke:var(--ink);stroke-width:3;fill:none;stroke-linecap:round}
+.axis{stroke:var(--mute);stroke-width:1.2}
+.curve{stroke:var(--sky);stroke-width:3.5;fill:none;stroke-linejoin:round}
+.dot{fill:var(--card);stroke:var(--ink);stroke-width:2}.pd{fill:var(--acc)}.sd{fill:var(--sky)}
+.hollow{fill:none;stroke:var(--acc);stroke-width:2.5}
+.hb{fill:var(--sky);fill-opacity:.35}.ho{fill:var(--acc);fill-opacity:.32}
+.faint>*{opacity:.5}
+/* motion: base styles are the end state, so with no motion everything still reads */
+.draw{stroke-dasharray:1;stroke-dashoffset:0}
+.off,.win{opacity:0}.dim{opacity:.18}
+.slide{transform:translate(var(--x,0px),var(--y,0px))}
+.pop,.slide{transform-box:fill-box;transform-origin:center}
+.grow{transform-box:fill-box;transform-origin:0 50%}
+.go .on{animation:on var(--t,.5s) var(--d,0s) both}
+.go .pop{animation:pop var(--t,.45s) var(--d,0s) both cubic-bezier(.3,1.6,.5,1)}
+.go .draw{animation:draw var(--t,.8s) var(--d,0s) both ease-in-out}
+.go .off{animation:off var(--t,.4s) var(--d,0s) both}
+.go .win{animation:win var(--t,1s) var(--d,0s) both}
+.go .slide{animation:slide var(--t,1s) var(--d,0s) both ease-in-out}
+.go .dim{animation:dim var(--t,.8s) var(--d,0s) both}
+.go .grow{animation:grow var(--t,.7s) var(--d,0s) both ease-out}
+@keyframes on{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes pop{from{opacity:0;transform:scale(.3)}to{opacity:1;transform:none}}
+@keyframes draw{from{stroke-dashoffset:1}to{stroke-dashoffset:0}}
+@keyframes off{from{opacity:1}to{opacity:0}}
+@keyframes win{0%{opacity:0}12%,85%{opacity:1}100%{opacity:0}}
+@keyframes slide{from{transform:translate(0,0)}to{transform:translate(var(--x,0px),var(--y,0px))}}
+@keyframes dim{from{opacity:1}to{opacity:.18}}
+@keyframes grow{from{transform:scaleX(0)}to{transform:none}}
+@media(prefers-reduced-motion:reduce){.go *{animation:none!important}}
+</style>
+</head>
+<body>
+
+<header class="band">
+ <div class="in hero">
+  <div>
+   <h1>How Engram works</h1>
+   <p class="lead">Every algorithm behind the memory, each running in a loop beside its formula, its steps and what it costs. Four sit at the core; five are new in 0.8. The example notes are made up, and timings come from a 47,000-note test store.</p>
+   <nav class="scroll" aria-label="Sections">
+    <a href="#a">A · Strength</a><a href="#b">B · Ranking</a><a href="#c">C · History</a><a href="#d">D · Near repeats</a><a href="#f1">1 · Linked recall</a><a href="#f2">2 · Corrections</a><a href="#f3">3 · What changed</a><a href="#f4">4 · Plans</a><a href="#f5">5 · Sleep</a>
+   </nav>
+  </div>
+  <figure data-cycle="7.5">
+   <svg viewBox="0 0 340 560" role="img" aria-label="Map of Engram: saving a note folds exact repeats, checks for corrections and links it to recent notes before it reaches the store. Answering a question scores words with BM25, mixes in strength, then spreads along links.">
+    <defs><marker id="ar0" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <text class="t th" x="16" y="22">Saving a note</text>
+    <rect class="box" x="16" y="34" width="308" height="36" rx="10"/><text class="tm" x="170" y="57" text-anchor="middle">remember(text)</text>
+    <rect class="box" x="16" y="82" width="308" height="36" rx="10"/><text class="tm" x="170" y="105" text-anchor="middle">same text already? fold it in</text>
+    <rect class="box" x="16" y="130" width="308" height="36" rx="10"/><text class="tm" x="170" y="153" text-anchor="middle">may it correct an older note? (2)</text>
+    <rect class="box" x="16" y="178" width="308" height="36" rx="10"/><text class="tm" x="170" y="201" text-anchor="middle">link it to notes used recently (1)</text>
+    <rect class="ring win" x="16" y="34" width="308" height="36" rx="10" style="--d:.4s;--t:1.2s"/>
+    <rect class="ring win" x="16" y="82" width="308" height="36" rx="10" style="--d:.9s;--t:1.2s"/>
+    <rect class="ring win" x="16" y="130" width="308" height="36" rx="10" style="--d:1.4s;--t:1.2s"/>
+    <rect class="ring win" x="16" y="178" width="308" height="36" rx="10" style="--d:1.9s;--t:1.2s"/>
+    <path class="arr draw" d="M170 216V234" pathLength="1" marker-end="url(#ar0)" style="--d:2.4s;--t:.4s"/>
+    <rect class="card" x="16" y="238" width="308" height="86" rx="12"/>
+    <text class="t th" x="32" y="262">Store</text>
+    <text class="tm" x="32" y="285">records · history (C) · strength (A)</text>
+    <text class="tm" x="32" y="307">links (1) · word index (B)</text>
+    <rect class="ring win" x="16" y="238" width="308" height="86" rx="12" style="--d:2.8s;--t:1.2s"/>
+    <text class="t th" x="16" y="362">Answering a question</text>
+    <rect class="box" x="16" y="374" width="308" height="36" rx="10"/><text class="tm" x="170" y="397" text-anchor="middle">recall(query)</text>
+    <rect class="box" x="16" y="422" width="308" height="36" rx="10"/><text class="tm" x="170" y="445" text-anchor="middle">BM25 with MaxScore (B)</text>
+    <rect class="box" x="16" y="470" width="308" height="36" rx="10"/><text class="tm" x="170" y="493" text-anchor="middle">mix in strength (A), spread on links (1)</text>
+    <path class="arr" d="M300 326V420" marker-end="url(#ar0)"/><text class="s" x="292" y="352" text-anchor="end">reads</text>
+    <rect class="ring win" x="16" y="374" width="308" height="36" rx="10" style="--d:4s;--t:1.2s"/>
+    <rect class="ring win" x="16" y="422" width="308" height="36" rx="10" style="--d:4.5s;--t:1.2s"/>
+    <rect class="ring win" x="16" y="470" width="308" height="36" rx="10" style="--d:5s;--t:1.2s"/>
+    <text class="s" x="16" y="534">Also: near repeats (D), what changed (3),</text>
+    <text class="s" x="16" y="553">plans (4), sleep (5).</text>
+   </svg>
+   <figcaption>The two paths through the memory, with the section that explains each step.</figcaption>
+  </figure>
+ </div>
+</header>
+
+<section class="band part"><div class="in"><h2>Part one: the core</h2><p>What every version of Engram does: how strong a memory is, how a question finds it, how old versions come back, and how repeats in other words are found.</p></div></section>
+
+<section class="band" id="a">
+ <div class="in feat">
+  <div class="head">
+   <span class="n">A · Strength</span>
+   <h2>Strength halves every 30 days and grows with use</h2>
+   <p>Each note stores two numbers: a strength s₀ and the time t it was last touched. Decay is worked out when strength is read, so nothing runs in the background.</p>
+  </div>
+  <figure data-cycle="8">
+   <svg viewBox="0 0 340 230" role="img" aria-label="A note's strength starts at 1, decays by half every 30 days, jumps by 0.5 at two recalls, then decays until it crosses the fade line of 0.05 near day 180.">
+    <line class="axis" x1="44" y1="190" x2="332" y2="190"/><line class="axis" x1="44" y1="20" x2="44" y2="190"/>
+    <text class="s" x="44" y="210" text-anchor="middle">0</text><text class="s" x="187" y="210" text-anchor="middle">100</text><text class="s" x="330" y="210" text-anchor="end">200 days</text>
+    <text class="s" x="36" y="194" text-anchor="end">0</text><text class="s" x="36" y="134" text-anchor="end">.5</text><text class="s" x="36" y="74" text-anchor="end">1</text>
+    <line class="dash" x1="44" y1="184" x2="332" y2="184"/><text class="s" x="330" y="176" text-anchor="end">fade line 0.05</text>
+    <path class="curve draw" pathLength="1" style="--d:.3s;--t:4.5s" d="M44.0 70.0 L45.4 72.7 L46.9 75.4 L48.3 78.0 L49.7 80.6 L51.1 83.1 L52.6 85.5 L54.0 87.9 L55.4 90.3 L56.9 92.5 L58.3 94.8 L59.7 96.9 L61.2 99.1 L62.6 101.1 L64.0 103.2 L65.5 105.1 L66.9 107.1 L68.3 109.0 L69.7 110.8 L71.2 112.6 L72.6 114.4 L72.6 54.4 L74.4 58.3 L76.2 62.0 L78.0 65.7 L79.8 69.2 L81.5 72.6 L83.3 76.0 L85.1 79.2 L86.9 82.4 L88.7 85.4 L90.5 88.4 L92.3 91.3 L94.0 94.1 L95.8 96.8 L97.6 99.5 L99.4 102.1 L101.2 104.6 L103.0 107.0 L104.8 109.4 L106.6 111.7 L108.3 113.9 L108.3 53.9 L119.4 76.2 L130.5 94.9 L141.6 110.5 L152.7 123.5 L163.8 134.4 L174.8 143.5 L185.9 151.1 L197.0 157.5 L208.1 162.8 L219.2 167.3 L230.3 171.0 L241.3 174.1 L252.4 176.7 L263.5 178.9 L274.6 180.7 L285.7 182.2 L296.8 183.5 L307.8 184.6 L318.9 185.5 L330.0 186.2"/>
+    <circle class="pd pop" cx="72.6" cy="54.4" r="5" style="--d:.9s"/><circle class="pd pop" cx="108.3" cy="53.9" r="5" style="--d:1.5s"/>
+    <text class="ac on" x="118" y="44" style="--d:1.7s">two recalls, +0.5 each</text>
+    <text class="tm on" x="150" y="100" style="--d:2.4s">untouched: halves</text>
+    <text class="tm on" x="150" y="118" style="--d:2.4s">every 30 days</text>
+    <g class="pop" style="--d:4.6s"><circle class="hollow" cx="301.5" cy="184" r="7"/><text class="ac" x="294" y="160" text-anchor="middle">≈ day 180</text></g>
+   </svg>
+   <figcaption>Strength over time for one note, computed from the formula.</figcaption>
+  </figure>
+  <div class="body">
+<pre>s(now) = s₀ · 0.5^((now − t) / h)
+h = 30 days
+
+new note:  s₀ = 1.0
+recall or repeat:
+  s₀ ← s(now) + 0.5
+  t  ← now
+
+prior = s / (s + 1)  # 0..1</pre>
+   <p>The prior saturates, so a note recalled fifty times can't drown out a better word match. A new note left alone falls below the fade line of 0.05 after about 130 days; the note in the picture, recalled twice, lasts until about day 180.</p>
+   <p class="cost">Cost: O(1) to read or touch. Storage: two floats per note.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="b">
+ <div class="in feat">
+  <div class="head">
+   <span class="n">B · Ranking</span>
+   <h2>Recall is BM25 that stops reading early, plus strength</h2>
+   <p>Word matches are scored with BM25 and scaled so the best match is 1. Strength then gets a fifth of the score.</p>
+  </div>
+  <figure data-cycle="10">
+   <svg viewBox="0 0 340 410" role="img" aria-label="Three query words scored rarest first into an accumulator with k equal to 2. After the second word, the remaining bound 0.7 is below the second-best score 3.0, so note 30 is dropped and the common word only adds to notes 7 and 12.">
+    <text class="t th" x="16" y="22">Words, best possible score</text>
+    <text class="tm" x="16" y="56">postgres</text><rect class="bar" x="96" y="43" width="116" height="18" rx="3"/><text class="s" x="218" y="57">2.9</text>
+    <text class="tm" x="16" y="88">staging</text><rect class="bar" x="96" y="75" width="64" height="18" rx="3"/><text class="s" x="166" y="89">1.6</text>
+    <text class="tm" x="16" y="120">deploy</text><rect class="barg" x="96" y="107" width="28" height="18" rx="3"/><text class="s" x="130" y="121">0.7</text>
+    <rect class="ring win" x="8" y="37" width="324" height="30" rx="8" style="--d:.6s;--t:2.2s"/>
+    <rect class="ring win" x="8" y="69" width="324" height="30" rx="8" style="--d:2.8s;--t:2.2s"/>
+    <rect class="ring win" x="8" y="101" width="324" height="30" rx="8" style="--d:5s;--t:4s"/>
+    <text class="t th" x="16" y="166">Scores so far, k = 2</text>
+    <text class="tm" x="16" y="200">#7</text><text class="tm" x="16" y="232">#12</text>
+    <g class="dim" style="--d:5.4s"><text class="tm" x="16" y="264">#30</text><rect class="bar grow" x="60" y="251" width="70" height="18" style="--d:3.2s"/></g>
+    <rect class="bar grow" x="60" y="187" width="130" height="18" style="--d:1s"/><rect class="bar grow" x="190" y="187" width="60" height="18" style="--d:3.2s"/><rect class="barg grow" x="250" y="187" width="25" height="18" style="--d:6.2s"/>
+    <rect class="bar grow" x="60" y="219" width="105" height="18" style="--d:1s"/><rect class="bar grow" x="165" y="219" width="45" height="18" style="--d:3.2s"/><rect class="barg grow" x="210" y="219" width="20" height="18" style="--d:6.2s"/>
+    <g class="win" style="--d:2.8s;--t:2.4s"><line class="lnk2" x1="165" y1="176" x2="165" y2="278"/><text class="ac" x="170" y="176">θ 2.1</text></g>
+    <g class="on" style="--d:5s"><line class="lnk2" x1="210" y1="176" x2="210" y2="278"/><text class="ac" x="215" y="176">θ 3.0</text></g>
+    <rect class="box" x="8" y="294" width="324" height="110" rx="12"/>
+    <text class="tm win" x="20" y="318" style="--d:.6s;--t:2.2s">1. postgres, the rarest word:</text>
+    <text class="tm win" x="20" y="338" style="--d:.6s;--t:2.2s">every note on its list is scored.</text>
+    <text class="tm win" x="20" y="318" style="--d:2.8s;--t:2.2s">2. staging: rest = 1.6 + 0.7 = 2.3,</text>
+    <text class="tm win" x="20" y="338" style="--d:2.8s;--t:2.2s">more than θ = 2.1, so still open.</text>
+    <text class="tm th on" x="20" y="318" style="--d:5s">3. deploy: rest 0.7 ≤ θ 3.0, so close.</text>
+    <text class="tm on" x="20" y="340" style="--d:5.4s">#30 can reach 1.4 + 0.7 = 2.1: dropped.</text>
+    <text class="tm on" x="20" y="362" style="--d:6.2s">deploy adds only to #7 and #12.</text>
+    <text class="tm on" x="20" y="384" style="--d:6.6s">#41 has only "deploy": never read.</text>
+   </svg>
+   <figcaption>MaxScore with three words and k = 2. Scores are illustrative.</figcaption>
+  </figure>
+  <div class="body">
+<pre>idf(w) = ln(1 + (N−df+.5)/(df+.5))
+bm25(d) = Σ idf(w)·(k1+1)·tf
+  / (tf + k1·(1−b + b·len/avg))
+k1 = 1.2, b = 0.75
+
+score = 0.8 · bm25(d) / max bm25
+      + 0.2 · prior(d)</pre>
+   <p>Most notes share only a common word with the query, so the index uses <b>MaxScore</b>. Each word has an upper bound on what it can add. Words go rarest first, and once the words left can't lift an unseen note past the k-th best score θ, unseen notes stop being read.</p>
+<pre>terms ← words by bound ub,
+        highest first
+rest ← Σ ub
+for w in terms:
+  if |acc| ≥ k and rest ≤ θ:
+    close          # θ = k-th best
+  if closed:
+    add w only to notes in acc
+  else:
+    add w to every note on its list
+  rest −= ub(w)</pre>
+   <p>Recall asks for k = max(4·limit, 32), and widens k by four if a skipped note could still beat the last pick once strength is mixed in. The answer equals scoring every note.</p>
+   <p class="cost">Cost: the postings actually read, often a small share. Warm recall: 1.7 ms on 47,000 notes.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="c">
+ <div class="in feat">
+  <div class="head">
+   <span class="n">C · History</span>
+   <h2>Old versions come back by undoing reverse deltas</h2>
+   <p>A record keeps its current values in place. Each update also keeps a small reverse delta: when it happened, which fields changed and what they held before.</p>
+  </div>
+  <figure data-cycle="8">
+   <svg viewBox="0 0 340 430" role="img" aria-label="A note has versions on Jan 5, Feb 2 and Mar 9. Asking for Feb 20 finds version 2 by binary search, then undoes only the Mar 9 delta, restoring the database field to Postgres.">
+    <defs><marker id="ar3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <line class="main" x1="16" y1="50" x2="324" y2="50"/>
+    <circle class="sd" cx="56" cy="50" r="8"/><text class="s" x="56" y="30" text-anchor="middle">v1 Jan 5</text>
+    <circle class="sd" cx="150" cy="50" r="8"/><text class="s" x="150" y="30" text-anchor="middle">v2 Feb 2</text>
+    <circle class="sd" cx="276" cy="50" r="8"/><text class="s" x="276" y="30" text-anchor="middle">v3 Mar 9</text>
+    <g class="pop" style="--d:.5s"><path d="M212 36V66" class="lnk2"/><text class="ac" x="212" y="86" text-anchor="middle">as_of(Feb 20)</text></g>
+    <text class="tm mono on" x="170" y="114" text-anchor="middle" style="--d:1.2s">bisect_right(times, T) = 2</text>
+    <rect class="card" x="16" y="134" width="290" height="58" rx="10"/>
+    <text class="tm th" x="30" y="157">v3, stored now</text><text class="tm" x="30" y="178">db: MySQL · status: active</text>
+    <rect class="box" x="16" y="206" width="290" height="58" rx="10"/>
+    <text class="tm th" x="30" y="229">Δ3 · Mar 9</text><text class="tm" x="30" y="250">db was Postgres</text>
+    <rect class="ring win" x="16" y="206" width="290" height="58" rx="10" style="--d:2s;--t:2s"/>
+    <g class="dim" style="--d:3.6s"><rect class="box" x="16" y="278" width="290" height="58" rx="10"/>
+    <text class="tm th" x="30" y="301">Δ2 · Feb 2</text><text class="tm" x="30" y="322">status was open</text></g>
+    <text class="s on" x="300" y="322" text-anchor="end" style="--d:3.8s">older than v2: skipped</text>
+    <path class="arr draw" d="M308 236C330 236 330 372 310 378" pathLength="1" marker-end="url(#ar3)" style="--d:2.6s;--t:.6s"/>
+    <g class="pop" style="--d:3.1s"><rect class="badge" x="16" y="350" width="290" height="64" rx="10"/>
+    <text class="bt" x="30" y="374">rebuilt v2</text><text class="bt" x="30" y="396" style="font-weight:400">db: Postgres · status: active</text></g>
+   </svg>
+   <figcaption>Only the updates after the wanted version are undone.</figcaption>
+  </figure>
+  <div class="body">
+<pre>times  = [t₁, t₂, …, tᵥ]
+deltas = [(t, positions, old), …]
+
+as_of(T):
+  v = bisect_right(times, T)
+  vals = current values
+  for Δ in deltas, newest first,
+      down to version v:
+    vals[Δ.positions] = Δ.old
+  return vals</pre>
+   <p>Reading the current version costs nothing extra. A delta that changed a record's shape keeps the whole old record instead. Recall with <code>as_of</code> runs BM25 over the notes as they were, using document counts from that time.</p>
+   <p class="cost">Cost: O(log v) to find the version, plus one step per later update.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="d">
+ <div class="in feat">
+  <div class="head">
+   <span class="n">D · Near repeats</span>
+   <h2>Repeats in other words are found by weighted overlap</h2>
+   <p>Each note becomes its gist: stemmed words without stop words, with names like <code>read_csr</code> kept whole. Rare words weigh more, and light words that people swap freely ("likes", "prefers", "called") weigh a quarter.</p>
+  </div>
+  <figure data-cycle="8.5">
+   <svg viewBox="0 0 340 466" role="img" aria-label="Notes A and B score 0.87 and B and C score 0.76, but A and C trade a detail and score 0. Union-find joins all three, then the check against A removes C, leaving A and B as one group.">
+    <rect class="card" x="16" y="12" width="308" height="52" rx="10"/><text class="tm" x="30" y="34"><tspan class="th">A</tspan>  Ana prefers dark mode in</text><text class="tm" x="46" y="54">the code editor</text>
+    <rect class="card" x="16" y="72" width="308" height="52" rx="10"/><text class="tm" x="30" y="94"><tspan class="th">B</tspan>  Ana likes dark mode in</text><text class="tm" x="46" y="114">the code editor</text>
+    <rect class="card" x="16" y="132" width="308" height="52" rx="10"/><text class="tm" x="30" y="154"><tspan class="th">C</tspan>  Ana likes dark mode in the</text><text class="tm" x="46" y="174">code editor with large fonts</text>
+    <line class="link draw" x1="90" y1="226" x2="250" y2="270" pathLength="1" style="--d:.6s;--t:.6s"/>
+    <text class="tm th on" x="178" y="236" style="--d:1s">0.87</text>
+    <line class="link draw" x1="250" y1="270" x2="90" y2="320" pathLength="1" style="--d:1.6s;--t:.6s"/>
+    <text class="tm th on" x="180" y="318" style="--d:2s">0.76</text>
+    <line class="dash on" x1="90" y1="244" x2="90" y2="302" style="--d:2.6s"/>
+    <text class="ac on" x="104" y="279" style="--d:2.8s">0: trade</text>
+    <circle class="dot" cx="90" cy="226" r="16"/><text class="tm th" x="90" y="231" text-anchor="middle">A</text>
+    <circle class="dot" cx="250" cy="270" r="16"/><text class="tm th" x="250" y="275" text-anchor="middle">B</text>
+    <g class="dim" style="--d:5.2s"><circle class="dot" cx="90" cy="320" r="16"/><text class="tm th" x="90" y="325" text-anchor="middle">C</text></g>
+    <rect class="box" x="16" y="352" width="308" height="106" rx="12"/>
+    <text class="tm on" x="30" y="378" style="--d:3.4s">union-find joins {A, B, C}</text>
+    <text class="tm on" x="30" y="402" style="--d:4.4s">check against A: (A, C) = 0,</text>
+    <text class="tm on" x="30" y="422" style="--d:4.4s">so C leaves</text>
+    <text class="tm th on" x="30" y="446" style="--d:5.4s">groups: [A, B] and C alone</text>
+   </svg>
+   <figcaption>Scores are from a small test store. A has "prefers" where C has "likes ... large fonts": both sides have extra words, and not all are light, so that is a trade.</figcaption>
+  </figure>
+  <div class="body">
+<pre>w(t) = ln(1 + N / df(t))
+       · 0.25 if t is light
+S = Σ w(shared words)
+E = Σ w(extra words)
+likeness = S / (S + E)
+  E halved if one side ⊂ other
+  = 0 if both sides have extra
+    words, unless all are light
+    (a traded detail)</pre>
+<pre>guard(n) = (numbers, days and
+            months, says "not")
+candidates: each note posts its
+  2 rarest words; compare pairs
+  that share one, equal guards
+union-find on likeness ≥ 0.75
+split: keep only members near
+  the group's first note</pre>
+   <p>The guard keeps "dentist on Dec 4" and "dentist on Dec 9" apart, and the trade rule keeps "staging deploys nightly" and "production deploys nightly" apart. The last step stops chains: A near B and B near C never pulls in a C that isn't near A.</p>
+   <p class="cost">Cost: about n × (posting length of two rare words) comparisons, near linear in practice. dedupe(near=True) folds a group and keeps every wording in history.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band part"><div class="in"><h2>Part two: new in 0.8</h2><p>Five algorithms built on the core: links between notes used together, spotting corrections, changes since a session, branches with a three-way merge, and a sleep pass.</p></div></section>
+
+<section class="band" id="f1">
+ <div class="in feat">
+  <div class="head">
+   <span class="n">1 · Linked recall</span>
+   <h2>Notes used together get linked, and recall spreads along links</h2>
+   <p>This is Hebbian learning on a graph: what fires together wires together. A session is an episode. Inside it, each note used is linked to the recent notes used before it, once per pair per episode.</p>
+  </div>
+  <figure data-cycle="10.5">
+   <svg viewBox="0 0 340 370" role="img" aria-label="Two sessions use notes 1 and 2 together, giving a link of weight 0.4. Later a question matches note 1 by its words with score 0.9 and reaches note 2 through the link with a bonus of 0.18.">
+    <defs><marker id="ar1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <text class="t th off" x="16" y="22" style="--d:4.4s">1. Two sessions use both notes</text>
+    <text class="t th on" x="16" y="22" style="--d:4.6s">2. Later, you ask a question</text>
+    <g class="on" style="--d:4.8s"><rect class="pill" x="16" y="36" width="180" height="40" rx="20"/><text class="tm" x="106" y="61" text-anchor="middle">when do we deploy?</text></g>
+    <path class="arr draw" d="M60 78V106" pathLength="1" marker-end="url(#ar1)" style="--d:5.3s;--t:.5s"/>
+    <text class="s on" x="72" y="97" style="--d:5.6s">words: 0.90</text>
+    <rect class="card" x="16" y="110" width="308" height="46" rx="10"/><text class="t" x="30" y="138">#1 Deploys go out on Fridays</text>
+    <rect class="card" x="16" y="228" width="308" height="46" rx="10"/><text class="t" x="30" y="256">#2 Code freeze starts Dec 20</text>
+    <rect class="ring win" x="16" y="110" width="308" height="46" rx="10" style="--d:.4s;--t:2.8s"/>
+    <rect class="ring win" x="16" y="228" width="308" height="46" rx="10" style="--d:.4s;--t:2.8s"/>
+    <line class="link draw" x1="260" y1="160" x2="260" y2="224" pathLength="1" style="--d:1.2s;--t:1.4s"/>
+    <text class="s on" x="246" y="188" text-anchor="end" style="--d:2.6s">+0.2 per session</text>
+    <text class="tm th on" x="246" y="208" text-anchor="end" style="--d:3s">w = 0.4</text>
+    <rect class="ring win" x="16" y="110" width="308" height="46" rx="10" style="--d:6s;--t:3.8s"/>
+    <g class="slide" style="--d:6.6s;--t:1.1s;--y:64px"><circle class="spark win" cx="260" cy="160" r="8" style="--d:6.6s;--t:1.4s"/></g>
+    <rect class="ring win" x="16" y="228" width="308" height="46" rx="10" style="--d:7.6s;--t:2.4s"/>
+    <g class="pop" style="--d:7.8s"><rect class="badge" x="16" y="290" width="136" height="32" rx="16"/><text class="bt" x="84" y="311" text-anchor="middle">linked to #1</text></g>
+    <text class="tm mono on" x="164" y="311" style="--d:8.2s">0.5·0.9·0.4 = 0.18</text>
+    <text class="s on" x="16" y="352" style="--d:8.4s">#2 shares no word with the question.</text>
+   </svg>
+   <figcaption>Note 2 scores 0.18 through its link, though it shares no word with the question.</figcaption>
+  </figure>
+  <div class="body">
+<pre>recent = last 16 notes used
+         in this episode
+use(n):   # remember, update,
+          # top 3 recall hits
+  for m in recent:
+    if (n, m) not linked yet
+       this episode:
+      link[n][m] += 0.2
+      link[m][n] += 0.2
+  recent.append(n)</pre>
+   <p>At recall time, after word scoring, each picked hit passes some of its score to its neighbours. This is spreading activation, one hop deep.</p>
+<pre>for seed in picked:
+  for (m, w) in link[seed]:
+    bonus = 0.5 · score(seed)
+              · min(w, 1)
+    score(m) = max(score(m),
+                   bonus)
+    # via = seed
+see_also: up to max(1, limit/4)
+  places for notes with w ≥ 0.4
+  that word matches crowded out</pre>
+   <p>A link of 0.4 means two sessions together or one link made by hand. Weak links never displace a real match. On the 60-question benchmark the right and misled counts didn't change, while 120 linked notes surfaced.</p>
+   <p class="cost">Cost: O(16) per note used; O(limit × degree) per recall.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="f2">
+ <div class="in feat">
+  <div class="head">
+   <span class="n">2 · Corrections</span>
+   <h2>A correction is a near repeat with one detail traded</h2>
+   <p>Near repeats (D) refuse pairs that trade a detail. Corrections look for exactly those pairs, where the newer note likely replaces the older. First the usual suspects are set aside: numbers, days and months, and words that say no.</p>
+  </div>
+  <figure data-cycle="12">
+   <svg viewBox="0 0 340 550" role="img" aria-label="Three pairs go through the correction checks. Fridays to Mondays changes a day, so it takes the detail branch and scores 1.0. Postgres to MySQL trades a word and scores 0.69. read_csr to write_csr is rejected because the names share a part.">
+    <defs><marker id="ar2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" fill="currentColor"/></marker></defs>
+    <rect class="pill" x="16" y="12" width="308" height="30" rx="15"/><text class="tm" x="170" y="32" text-anchor="middle">Fridays → Mondays</text>
+    <rect class="pill" x="16" y="48" width="308" height="30" rx="15"/><text class="tm" x="170" y="68" text-anchor="middle">Postgres → MySQL</text>
+    <rect class="pill" x="16" y="84" width="308" height="30" rx="15"/><text class="tm" x="170" y="104" text-anchor="middle">read_csr → write_csr</text>
+    <path class="arr" d="M170 116V124" marker-end="url(#ar2)"/>
+    <rect class="box" x="16" y="126" width="308" height="52" rx="10"/><text class="tm" x="170" y="148" text-anchor="middle">same kind and subject,</text><text class="tm" x="170" y="168" text-anchor="middle">≥ 2 shared core words</text>
+    <path class="arr" d="M170 178V196" marker-end="url(#ar2)"/>
+    <rect class="box" x="100" y="198" width="140" height="40" rx="10"/><text class="tm" x="170" y="223" text-anchor="middle">guard equal?</text>
+    <path class="arr" d="M100 218H90V262" marker-end="url(#ar2)"/><text class="s" x="16" y="212">no: a detail</text>
+    <path class="arr" d="M240 218H250V262" marker-end="url(#ar2)"/><text class="s" x="324" y="212" text-anchor="end">yes: a word</text>
+    <rect class="box" x="16" y="266" width="148" height="52" rx="10"/><text class="tm" x="90" y="288" text-anchor="middle">≤ 1 extra word</text><text class="tm" x="90" y="308" text-anchor="middle">each side</text>
+    <rect class="box" x="16" y="326" width="148" height="40" rx="10"/><text class="tm" x="90" y="351" text-anchor="middle">likeness ≥ 0.6</text>
+    <rect class="box" x="176" y="266" width="148" height="52" rx="10"/><text class="tm" x="250" y="288" text-anchor="middle">1–2 words</text><text class="tm" x="250" y="308" text-anchor="middle">traded each side</text>
+    <rect class="box" x="176" y="326" width="148" height="52" rx="10"/><text class="tm" x="250" y="348" text-anchor="middle">no shared</text><text class="tm" x="250" y="368" text-anchor="middle">name part</text>
+    <rect class="box" x="176" y="386" width="148" height="40" rx="10"/><text class="tm" x="250" y="411" text-anchor="middle">S / (S + T) ≥ 0.5</text>
+    <rect class="ring win" x="16" y="12" width="308" height="30" rx="15" style="--d:.4s;--t:3.4s"/>
+    <rect class="ring win" x="16" y="126" width="308" height="52" rx="10" style="--d:.8s;--t:1s"/>
+    <rect class="ring win" x="100" y="198" width="140" height="40" rx="10" style="--d:1.3s;--t:1s"/>
+    <rect class="ring win" x="16" y="266" width="148" height="52" rx="10" style="--d:1.8s;--t:1s"/>
+    <rect class="ring win" x="16" y="326" width="148" height="40" rx="10" style="--d:2.3s;--t:1s"/>
+    <g class="pop" style="--d:2.9s"><rect class="badge" x="16" y="378" width="148" height="52" rx="14"/><text class="bt" x="90" y="400" text-anchor="middle">Mondays may</text><text class="bt" x="90" y="420" text-anchor="middle">correct: 1.00</text></g>
+    <rect class="ring win" x="16" y="48" width="308" height="30" rx="15" style="--d:4.2s;--t:3.8s"/>
+    <rect class="ring win" x="16" y="126" width="308" height="52" rx="10" style="--d:4.6s;--t:1s"/>
+    <rect class="ring win" x="100" y="198" width="140" height="40" rx="10" style="--d:5.1s;--t:1s"/>
+    <rect class="ring win" x="176" y="266" width="148" height="52" rx="10" style="--d:5.6s;--t:1s"/>
+    <rect class="ring win" x="176" y="326" width="148" height="52" rx="10" style="--d:6.1s;--t:1s"/>
+    <rect class="ring win" x="176" y="386" width="148" height="40" rx="10" style="--d:6.6s;--t:1s"/>
+    <g class="pop" style="--d:7.2s"><rect class="badge" x="176" y="438" width="148" height="52" rx="14"/><text class="bt" x="250" y="460" text-anchor="middle">MySQL may</text><text class="bt" x="250" y="480" text-anchor="middle">correct: 0.69</text></g>
+    <rect class="ring win" x="16" y="84" width="308" height="30" rx="15" style="--d:8.4s;--t:2.4s"/>
+    <rect class="ring win" x="176" y="266" width="148" height="52" rx="10" style="--d:8.9s;--t:1s"/>
+    <rect class="ring win" x="176" y="326" width="148" height="52" rx="10" style="--d:9.4s;--t:1.6s"/>
+    <text class="ac on" x="16" y="458" style="--d:9.9s">✕ read_csr:</text>
+    <text class="ac on" x="16" y="478" style="--d:9.9s">shares csr</text>
+    <text class="s" x="16" y="516">Then dropped: notes with 3+ partners,</text>
+    <text class="s" x="16" y="536">pairs saved within 1 s.</text>
+   </svg>
+   <figcaption>Two branches, one for a changed detail and one for a traded word. Scores are from a small test store.</figcaption>
+  </figure>
+  <div class="body">
+<pre>core  = gist − numbers − days
+        − months − negations
+guard = (numbers, days, "not")
+
+skip unless same kind,
+  same subject (if both have one),
+  ≥ 2 shared non-light core words
+if guard differs:
+  # a number, day or "not" changed
+  ≤ 1 extra core word each side
+  likeness(a, b, swaps) ≥ 0.6
+else:
+  # a word or name changed
+  1–2 words traded each side
+  no name part shared
+    (read_csr vs write_csr)
+  S / (S + max(T_a, T_b)) ≥ 0.5
+then drop:
+  notes with ≥ 3 partners
+    (items of a list)
+  pairs saved &lt; 1 s apart
+    (came in together)</pre>
+   <p>Candidates come from the 3 rarest core words of each note. On save, <code>corrects(n)</code> checks only the best 40 of a BM25 top 60 against the new note, and the server returns them as <code>may_correct</code>. Nothing is changed; the AI or you decide.</p>
+   <p class="cost">Cost: on save 10.6 ms; a full scan 11 s on 47,000 notes, so it runs only when asked. Test set: 12 of 12 real corrections found, 0 of 7 lookalikes flagged.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="f3">
+ <div class="in feat">
+  <div class="head">
+   <span class="n">3 · What changed</span>
+   <h2>A time mark, then one pass over version times</h2>
+   <p>Each session leaves a hidden mark record holding a time. The server reads it when a session starts and moves it to now. Since every note keeps its version times (C), changes since the mark come from one scan.</p>
+  </div>
+  <figure data-cycle="9">
+   <svg viewBox="0 0 340 356" role="img" aria-label="Six notes with version times on a timeline and a mark line for the last session. Each note is classified: added, changed, done, outdated, skipped because untouched, or skipped because changed back. The changes then lead the briefing.">
+    <line class="axis" x1="118" y1="34" x2="243" y2="34"/>
+    <text class="s" x="118" y="22">older</text><text class="s" x="243" y="22" text-anchor="end">now</text>
+    <line class="lnk2 draw" x1="183" y1="30" x2="183" y2="280" pathLength="1" style="--d:.2s;--t:.6s"/>
+    <text class="ac" x="189" y="48">mark t</text>
+    <text class="tm" x="16" y="74">#3 freeze</text><circle class="sd" cx="209" cy="70" r="7"/>
+    <text class="tm" x="16" y="114">#5 deploy day</text><circle class="sd" cx="137" cy="110" r="7"/><circle class="sd" cx="202" cy="110" r="7"/>
+    <text class="tm" x="16" y="154">#8 login bug</text><circle class="sd" cx="148" cy="150" r="7"/><circle class="sd" cx="228" cy="150" r="7"/>
+    <text class="tm" x="16" y="194">#9 staging URL</text><circle class="sd" cx="133" cy="190" r="7"/><circle class="sd" cx="217" cy="190" r="7"/>
+    <text class="tm" x="16" y="234">#2 team size</text><circle class="sd" cx="129" cy="230" r="7"/><circle class="sd" cx="164" cy="230" r="7"/>
+    <text class="tm" x="16" y="274">#6 on-call</text><circle class="sd" cx="141" cy="270" r="7"/><circle class="sd" cx="198" cy="270" r="7"/><circle class="sd" cx="232" cy="270" r="7"/>
+    <circle class="hollow pop" cx="183" cy="110" r="9" style="--d:1.8s"/><circle class="hollow pop" cx="183" cy="150" r="9" style="--d:2.6s"/><circle class="hollow pop" cx="183" cy="190" r="9" style="--d:3.4s"/><circle class="hollow pop" cx="183" cy="270" r="9" style="--d:5s"/>
+    <text class="tm th on" x="252" y="74" style="--d:1s">added</text>
+    <text class="tm th on" x="252" y="114" style="--d:1.8s">changed</text>
+    <text class="tm th on" x="252" y="154" style="--d:2.6s">done</text>
+    <text class="tm th on" x="252" y="194" style="--d:3.4s">outdated</text>
+    <text class="s on" x="252" y="234" style="--d:4.2s">untouched</text>
+    <text class="s on" x="250" y="274" style="--d:5s">changed back</text>
+    <text class="s" x="16" y="304">○ = rebuilt as of the mark</text>
+    <g class="on" style="--d:6s">
+     <rect class="badge grow" x="16" y="318" width="74" height="28" rx="4" style="--d:6s"/>
+     <rect class="barg" x="92" y="318" width="60" height="28" rx="4"/><rect class="barg" x="154" y="318" width="50" height="28" rx="4"/><rect class="barg" x="206" y="318" width="118" height="28" rx="4"/>
+    </g>
+    <text class="bt on" x="24" y="337" style="--d:6.4s">Since</text>
+   </svg>
+   <figcaption>Skipped rows are untouched since the mark, or changed and changed back. The bar is the briefing: changes first, then rules, open tasks, decisions and the rest.</figcaption>
+  </figure>
+  <div class="body">
+<pre>for each note:
+  times = its version times
+  if times[-1] &lt; t: skip
+    # untouched since the mark
+  if times[0] ≥ t: added
+  else:
+    old = as_of(t − 1 ms)  # C
+    if old == now: skip
+      # changed and changed back
+    elif became outdated: outdated
+    elif became done:     done
+    else: changed  # "(was: …)"</pre>
+   <p>Being recalled is not a change, since only strength moves. The briefing puts a "Since" block first, capped at a quarter of its budget, and later blocks skip any line already shown there.</p>
+   <p class="cost">Cost: O(n) checks of a last time, plus a rebuild for each note changed. 0.23 s on 47,000 notes.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band alt" id="f4">
+ <div class="in feat">
+  <div class="head">
+   <span class="n">4 · Plans</span>
+   <h2>Branches are cheap forks with a three-way merge</h2>
+   <p>A plan is a fork of the store. The fork copies the flat arrays and remembers a base: the next free id, which records were alive, and how many versions each had. History (C) can rebuild any base version, so the base costs almost nothing.</p>
+  </div>
+  <figure data-cycle="9">
+   <svg viewBox="0 0 340 352" role="img" aria-label="A three-way merge of note 5. Text changed only on the plan, so the plan's value is taken. Status changed only in memory, so memory's value is kept. Tags changed on both sides differently, a conflict settled by prefer theirs. A note added on the plan gets a new id in memory.">
+    <text class="tm th" x="16" y="22">base</text><text class="tm th" x="84" y="22">memory</text><text class="tm th" x="152" y="22">plan</text><text class="tm th" x="248" y="22">merged</text>
+    <line class="axis" x1="16" y1="32" x2="324" y2="32"/>
+    <text class="s" x="16" y="54">text</text>
+    <text class="tm" x="16" y="78">Fridays</text><text class="tm" x="84" y="78">Fridays</text>
+    <rect class="ho on" x="148" y="62" width="68" height="24" rx="6" style="--d:.5s"/><text class="tm" x="152" y="78">Mondays</text>
+    <text class="s" x="16" y="106">status</text>
+    <text class="tm" x="16" y="128">active</text>
+    <rect class="hb on" x="80" y="112" width="44" height="24" rx="6" style="--d:.5s"/><text class="tm" x="84" y="128">done</text><text class="tm" x="152" y="128">active</text>
+    <text class="s" x="16" y="156">tags</text>
+    <text class="tm" x="16" y="178">ops</text>
+    <rect class="hb on" x="80" y="162" width="60" height="24" rx="6" style="--d:.5s"/><text class="tm" x="84" y="178">ops, ci</text>
+    <rect class="ho on" x="148" y="162" width="94" height="24" rx="6" style="--d:.5s"/><text class="tm" x="152" y="178">ops, release</text>
+    <g class="pop" style="--d:1.5s"><text class="tm th" x="248" y="78">Mondays</text><text class="s" x="248" y="94">plan only</text></g>
+    <g class="pop" style="--d:2.5s"><text class="tm th" x="248" y="128">done</text><text class="s" x="248" y="144">memory only</text></g>
+    <g class="pop" style="--d:3.5s"><rect class="badge" x="246" y="162" width="78" height="24" rx="12"/><text class="bt" x="285" y="179" text-anchor="middle">conflict</text></g>
+    <text class="tm on" x="16" y="208" style="--d:4.8s">prefer=theirs takes <tspan class="th">ops, release</tspan></text>
+    <line class="axis" x1="16" y1="222" x2="324" y2="222"/>
+    <text class="s" x="16" y="246">new note</text>
+    <text class="s" x="16" y="268">none</text><text class="s" x="84" y="268">none</text><text class="tm" x="152" y="268">#3 on plan</text>
+    <g class="pop" style="--d:6s"><text class="tm th" x="248" y="268">#48 here</text><text class="s" x="248" y="284">fresh id</text></g>
+    <text class="s" x="16" y="320">Blue: changed in memory since the fork.</text>
+    <text class="s" x="16" y="340">Orange: changed on the plan.</text>
+   </svg>
+   <figcaption>Note 5 after a plan, merged field by field against its value at the fork.</figcaption>
+  </figure>
+  <div class="body">
+<pre>fork: copy arrays
+  base = (next_id, live bitmap,
+          versions)
+since(base) on a side:
+  added   = ids ≥ next_id
+  removed = alive at base,
+            gone now
+  changed = more versions than
+            at base, new state</pre>
+<pre>merge, per record changed
+       on the plan, per field
+       against the base value:
+  only plan changed → plan's
+  only memory changed → memory's
+  both, same value → fine
+  both, different → conflict
+changed on plan, forgotten
+  here → conflict
+any conflict: change nothing,
+  unless prefer = ours | theirs
+added records get fresh ids;
+  references are remapped</pre>
+   <p>In the AI tools: <code>start_plan</code>, <code>plan_changes</code>, <code>merge_plan</code> and <code>drop_plan</code>. While a plan is open, every tool works on the branch and says so.</p>
+   <p class="cost">Cost: O(n) to fork, O(records changed) to diff and merge. Branch and diff: 0.22 s on 47,000 notes.</p>
+  </div>
+ </div>
+</section>
+
+<section class="band" id="f5">
+ <div class="in feat">
+  <div class="head">
+   <span class="n">5 · Sleep</span>
+   <h2>Sleep is three passes, run on a branch first</h2>
+   <p>By day the brain stores what happens; during sleep it merges, prunes and finds patterns. The sleep pass does the same with the algorithms above, on a branch (4) unless you ask it to apply.</p>
+  </div>
+  <figure data-cycle="11">
+   <svg viewBox="0 0 340 436" role="img" aria-label="Three repeated notes fold into one. A faint note with strength 0.04 is forgotten while an equally faint rule is kept. A note said three times is listed as a suggestion.">
+    <text class="t th" x="16" y="22">On a branch: a preview until apply</text>
+    <text class="t th" x="16" y="56">Fold</text>
+    <rect class="card" x="16" y="66" width="104" height="40" rx="20"/><text class="tm" x="68" y="91" text-anchor="middle">Standup at 10</text>
+    <g class="slide" style="--d:1s;--t:1s;--x:-102px"><g class="off" style="--d:1.7s;--t:.4s"><rect class="card" x="118" y="66" width="104" height="40" rx="20"/><text class="tm" x="170" y="91" text-anchor="middle">Standup is 10</text></g></g>
+    <g class="slide" style="--d:1.2s;--t:1.2s;--x:-204px"><g class="off" style="--d:2.1s;--t:.4s"><rect class="card" x="220" y="66" width="104" height="40" rx="20"/><text class="tm" x="272" y="91" text-anchor="middle">10am standup</text></g></g>
+    <text class="s on" x="16" y="128" style="--d:2.6s">one note, encodings 3,</text>
+    <text class="s on" x="16" y="146" style="--d:2.6s">all wordings in history</text>
+    <text class="t th" x="16" y="182">Fade</text>
+    <g class="off" style="--d:4s;--t:.8s"><g class="faint"><rect class="card" x="16" y="192" width="120" height="40" rx="20"/><text class="tm" x="76" y="217" text-anchor="middle">Old wifi name</text></g></g>
+    <text class="s on" x="16" y="252" style="--d:4.6s">s = 0.04 &lt; 0.05:</text>
+    <text class="s on" x="16" y="270" style="--d:4.6s">forgotten</text>
+    <g class="faint"><rect class="card" x="148" y="192" width="176" height="40" rx="20"/><text class="tm" x="236" y="217" text-anchor="middle">Rule: test before push</text></g>
+    <rect class="ring win" x="148" y="192" width="176" height="40" rx="20" style="--d:4s;--t:2.4s"/>
+    <text class="ac on" x="148" y="252" style="--d:4.8s">s = 0.04, but</text>
+    <text class="ac on" x="148" y="270" style="--d:4.8s">rules never fade</text>
+    <text class="t th" x="16" y="306">List</text>
+    <rect class="card" x="16" y="316" width="160" height="40" rx="20"/><text class="tm" x="96" y="341" text-anchor="middle">Use tabs, not spaces</text>
+    <text class="tm win" x="190" y="341" style="--d:6s;--t:.8s">said 1×</text>
+    <text class="tm win" x="190" y="341" style="--d:6.8s;--t:.8s">said 2×</text>
+    <text class="tm th on" x="190" y="341" style="--d:7.6s">said 3×</text>
+    <g class="pop" style="--d:8.2s"><rect class="badge" x="16" y="368" width="140" height="32" rx="16"/><text class="bt" x="86" y="389" text-anchor="middle">make it a rule?</text></g>
+    <text class="s on" x="16" y="426" style="--d:8.6s">listed for you, kind unchanged</text>
+   </svg>
+   <figcaption>Fold uses D, fade uses A, and the list counts how often each note was said.</figcaption>
+  </figure>
+  <div class="body">
+<pre>target = branch() unless apply
+         # a preview by default
+with target.batch():
+  # one lock, one save
+  folded = dedupe(near=True)
+    # D, wordings kept
+  faint = notes with s &lt; 0.05
+    # A, ≈ 130 days untouched
+    kind ∉ {rule, preference,
+            decision, person}
+    status ≠ open
+  forget(faint)
+  said = notes with
+         encodings ≥ 3
+    # times said, folds included
+    not rule, preference,
+        done or outdated
+  return folded, faint, said
+         sorted by count</pre>
+   <p>The "said often" list only suggests notes to make into rules. Engram never changes a note's kind on its own.</p>
+   <p class="cost">Cost: a near-repeat scan plus O(n). A preview on 47,000 notes took 5.4 s and would fold 8,886 repeats.</p>
+  </div>
+ </div>
+</section>
+
+<footer class="band"><p class="in foot">Engram 0.8.0 · 241 tests pass · built on this computer, not published. Timings are from one machine and a 47,000-note test store.</p></footer>
+
+<script>
+{
+  const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const play = f => { f.classList.remove('go'); void f.offsetWidth; f.classList.add('go'); };
+  if (!still) {
+    for (const f of document.querySelectorAll('figure[data-cycle]')) {
+      play(f);
+      setInterval(() => play(f), parseFloat(f.dataset.cycle) * 1000);
+    }
+  }
+}
+</script>
+</body>
+</html>

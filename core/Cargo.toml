@@ -1,0 +1,17 @@
+[package]
+name = "engram_core"
+version = "0.4.0"
+edition = "2021"
+description = "Optional compiled loops for engram: column scans, sorts and row lists"
+license = "MIT"
+
+[lib]
+name = "engram_core"
+crate-type = ["cdylib"]
+
+[dependencies]
+pyo3 = { version = "0.23", features = ["extension-module"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

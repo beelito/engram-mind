@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "engram-mind"
+version = "0.9.0"
+description = "Brain-style long-term memory for AI agents: strength and fading, linked recall, full history, optional meaning search, MCP server."
+requires-python = ">=3.10"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "beelito" }]
+keywords = ["memory", "ai", "agents", "llm", "mcp", "claude", "rag", "embeddings"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+    "Topic :: Software Development :: Libraries",
+]
+
+[project.urls]
+Homepage = "https://github.com/beelito/engram"
+Issues = "https://github.com/beelito/engram/issues"
+
+[project.optional-dependencies]
+fast = ["pyroaring>=1.0"]
+meaning = ["fastembed>=0.3", "numpy>=1.21"]
+
+[project.scripts]
+engram-mcp = "engram.mcp_server:main"
+engram-mind = "engram.mcp_server:main"
+engram-code-mcp = "engram.code_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]

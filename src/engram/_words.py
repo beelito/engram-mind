@@ -1,0 +1,346 @@
+"""The word index behind :meth:`engram.Mind.recall`.
+
+BM25 over each note's words, with two things a plain index lacks:
+
+* **It skips what cannot win.** The query's words are scored rarest first.
+  Once the words left could not lift a note that has not been seen yet above
+  the ones already found, the common words only add to the notes already in
+  hand instead of walking their long lists (the "MaxScore" idea). The answer
+  is the same as scoring every note; it just touches far fewer.
+* **It is saved.** A copy goes next to the memory file (``<file>.words``), so
+  opening a memory reads the index instead of rebuilding it. The copy only
+  has to be roughly current: on open, notes added, changed or forgotten since
+  it was written are found from the memory's own version counts and patched
+  in. A missing, damaged or foreign copy is simply rebuilt.
+"""
+from __future__ import annotations
+
+import heapq
+import math
+import os
+import pickle
+import re
+import zlib
+from array import array
+from collections import Counter
+from itertools import accumulate
+from typing import Any, Iterable
+
+_WORD = re.compile(r"[a-z0-9]+")
+STOP = frozenset(
+    "a an and are as at be but by for from has have i if in into is it its of on or "
+    "that the their them they this to was we were what when where which who will with "
+    "you your our about did do does how many much why whose here there".split())
+TOKENS = 2  # bump when words() changes: saved indexes made with older words are rebuilt
+
+
+def words(text: str) -> list[str]:
+    """Lower-case word stems, without the commonest words."""
+    out = []
+    for w in _WORD.findall(text.lower()):
+        if w in STOP:
+            continue
+        for end in ("ing", "ed", "es", "s"):
+            if len(w) > len(end) + 3 and w.endswith(end):
+                w = w[: -len(end)]
+                break
+        if len(w) > 4 and w.endswith("e"):
+            w = w[:-1]
+        out.append(w)
+    return out
+
+
+def note_terms(note: Any) -> Counter:
+    """The words a note is found by: its text, subject, kind and tags."""
+    return Counter(words(f"{note.text} {note.subject} {note.kind} {note.tags}"))
+
+
+MAGIC = b"ENGRAMW\x00\x02"
+CHUNK = 1 << 16  # postings are saved in pieces this size, each unpacked only when a word in it is read
+
+
+class _Chunked:
+    """Bytes saved as separately compressed pieces of CHUNK bytes; slicing
+    unpacks only the pieces the slice covers."""
+
+    __slots__ = ("_parts", "_got")
+
+    def __init__(self, parts: list) -> None:
+        self._parts = parts
+        self._got: dict[int, bytes] = {}
+
+    def _part(self, i: int) -> bytes:
+        got = self._got.get(i)
+        if got is None:
+            got = self._got[i] = zlib.decompress(self._parts[i])
+        return got
+
+    def __getitem__(self, s: slice) -> bytes:
+        a, b = s.start, s.stop
+        if a >= b:
+            return b""
+        first, last = a // CHUNK, (b - 1) // CHUNK
+        if first == last:
+            return self._part(first)[a - first * CHUNK:b - first * CHUNK]
+        out = bytearray(self._part(first)[a - first * CHUNK:])
+        for i in range(first + 1, last):
+            out += self._part(i)
+        out += self._part(last)[:b - last * CHUNK]
+        return bytes(out)
+
+    @staticmethod
+    def pack(data: bytes) -> list:
+        return [zlib.compress(data[a:a + CHUNK], 6) for a in range(0, len(data), CHUNK)]
+
+
+class Words:
+    """BM25 over notes, kept in step with a memory as it changes."""
+
+    K1, B = 1.2, 0.75
+
+    def __init__(self) -> None:
+        self.lens: dict[int, int] = {}  # note id -> number of words
+        self.total = 0  # sum of lens
+        self.post: dict[str, dict[int, int]] = {}  # word -> {note id: count}
+        self.stat: dict[str, list[int]] = {}  # word -> [most counts, fewest words]: score bounds
+        self.vers: dict[int, int] = {}  # version indexed, for notes with more than one
+        self.changes = 0  # puts and drops since the copy on disk
+        self.dropped = 0  # notes dropped whose words are still in the lists
+        self._packed: tuple | None = None  # words still as read from disk
+
+    # ------------------------------------------------------------ changes
+    def _list(self, w: str) -> dict[int, int] | None:
+        d = self.post.get(w)
+        if d is None and self._packed is not None:
+            where, offs, gaps, tfs, most, fewest = self._packed
+            i = where.pop(w, None)
+            if i is not None:
+                a, b = offs[i], offs[i + 1]
+                g = array("I")
+                g.frombytes(gaps[4 * a:4 * b])
+                d = self.post[w] = dict(zip(accumulate(g), tfs[a:b]))
+                self.stat[w] = [most[i], fewest[i]]
+        return d
+
+    def _unlist(self, nid: int, old: Any) -> None:
+        """Take a note's words out of the lists."""
+        if old is not None:
+            for w in note_terms(old):
+                d = self._list(w)
+                if d:
+                    d.pop(nid, None)
+            return
+        for w in list(self.post) + list(self._packed[0] if self._packed else ()):
+            d = self._list(w)
+            if d:
+                d.pop(nid, None)
+
+    def put(self, nid: int, note: Any, old: Any = None, version: int = 1) -> None:
+        """Index a note. ``old`` is what it said before, when it was indexed already."""
+        if nid in self.lens:
+            self._unlist(nid, old)
+            self.total -= self.lens.pop(nid)
+        terms = note_terms(note)
+        self.lens[nid] = n = sum(terms.values())
+        self.total += n
+        for w, tf in terms.items():
+            d = self._list(w)
+            if d is None:
+                d = self.post[w] = {}
+            d[nid] = tf
+            st = self.stat.get(w)
+            if st is None:
+                self.stat[w] = [tf, n]
+            else:
+                if tf > st[0]:
+                    st[0] = tf
+                if n < st[1]:
+                    st[1] = n
+        if version > 1:
+            self.vers[nid] = version
+        else:
+            self.vers.pop(nid, None)
+        self.changes += 1
+
+    def drop(self, nid: int, old: Any = None) -> None:
+        """Forget a note. Without ``old`` its words stay in the lists, unread,
+        until the next save: note ids are never used again."""
+        if nid not in self.lens:
+            return
+        if old is not None:
+            self._unlist(nid, old)
+        else:
+            self.dropped += 1
+        self.total -= self.lens.pop(nid)
+        self.vers.pop(nid, None)
+        self.changes += 1
+
+    # ------------------------------------------------------------ scoring
+    def top(self, query: str, k: int | None = None, among: set[int] | None = None,
+            stats: tuple | None = None) -> tuple[dict[int, float], float]:
+        """BM25 scores of the notes in ``among`` (all, by default) that could
+        be among the ``k`` best, and a bound: no note left out scores above it.
+
+        With ``k=None`` every note sharing a word is scored and the bound is 0.
+        ``stats`` (notes, words in all, {word: notes holding it}) scores as if
+        the index held only some notes, such as the notes as they were at a time.
+        """
+        terms = set(words(query))
+        n, total, dfs = stats if stats is not None else (len(self.lens), self.total, None)
+        if not terms or not n:
+            return {}, 0.0
+        avg = total / n or 1.0
+        k1 = self.K1
+        k0, kl = k1 * (1 - self.B), k1 * self.B / avg
+        plan = []
+        for w in terms:
+            d = self._list(w)
+            if not d:
+                continue
+            df = len(d) if dfs is None else dfs.get(w, 0)
+            weight = math.log(1 + (n - df + 0.5) / (df + 0.5)) * (k1 + 1)
+            most, fewest = self.stat[w]
+            plan.append((weight * most / (most + k0 + kl * fewest), weight, d))
+        plan.sort(key=lambda p: -p[0])
+        rest = sum(p[0] for p in plan)  # the most the words still to come can add
+        lens = self.lens
+        acc: dict[int, float] = {}
+        cut, closed = 0.0, False
+        for bound, weight, d in plan:
+            if not closed and k and len(acc) >= k:
+                theta = heapq.nlargest(k, acc.values())[-1]
+                if rest <= theta:  # a note not seen yet can no longer reach the top k
+                    closed, cut = True, rest
+                    keep = {}
+                    for i, s in acc.items():
+                        if s + rest >= theta:
+                            keep[i] = s
+                        elif s + rest > cut:
+                            cut = s + rest
+                    acc = keep
+            if closed:
+                if len(acc) <= len(d):
+                    for i in acc:
+                        tf = d.get(i)
+                        if tf:
+                            acc[i] += weight * tf / (tf + k0 + kl * lens[i])
+                else:
+                    for i, tf in d.items():
+                        if i in acc:
+                            acc[i] += weight * tf / (tf + k0 + kl * lens[i])
+            elif among is None:
+                for i, tf in d.items():
+                    m = lens.get(i)
+                    if m is not None:
+                        acc[i] = acc.get(i, 0.0) + weight * tf / (tf + k0 + kl * m)
+            else:
+                for i, tf in d.items():
+                    if i in among:
+                        m = lens.get(i)
+                        if m is not None:
+                            acc[i] = acc.get(i, 0.0) + weight * tf / (tf + k0 + kl * m)
+            rest -= bound
+        return acc, cut
+
+    def weights(self, query: str, stats: tuple | None = None) -> tuple[dict[str, float], float, float]:
+        """Each query word's weight, and the length terms, to score a text
+        that is not in the index (an older version of a note) on the same
+        scale as :meth:`top` with the same ``stats``."""
+        n, total, dfs = stats if stats is not None else (len(self.lens), self.total, None)
+        if not n:
+            return {}, 0.0, 0.0
+        k1 = self.K1
+        out = {}
+        for w in set(words(query)):
+            if dfs is None:
+                d = self._list(w)
+                df = len(d) if d else 0
+            else:
+                df = dfs.get(w, 0)
+            out[w] = math.log(1 + (n - df + 0.5) / (df + 0.5)) * (k1 + 1)
+        return out, k1 * (1 - self.B), k1 * self.B / (total / n or 1.0)
+
+    def scores(self, query: str, among: Iterable[int] | None = None) -> dict[int, float]:
+        """BM25 score of every note (in ``among``) that shares a word with the query."""
+        pool = None if among is None else (among if isinstance(among, (set, frozenset)) else set(among))
+        if pool is not None:
+            pool = {i for i in pool if i in self.lens}
+        return self.top(query, None, pool)[0]
+
+    # --------------------------------------------------------------- disk
+    def save(self, path: str, token: str) -> None:
+        """Write the index next to the memory file, replacing any older copy."""
+        lens = self.lens
+        names: list[str] = []
+        offs, gaps = array("Q", [0]), array("I")
+        tfs, most, fewest = bytearray(), array("I"), array("I")
+        packed = self._packed
+        if packed and not self.dropped:  # words never touched: copy their lists as they are
+            where, poffs, pgaps, ptfs, pmost, pfewest = packed
+            for w, i in where.items():
+                a, b = poffs[i], poffs[i + 1]
+                names.append(w)
+                g = array("I")
+                g.frombytes(pgaps[4 * a:4 * b])
+                gaps.extend(g)
+                tfs.extend(ptfs[a:b])
+                most.append(pmost[i])
+                fewest.append(pfewest[i])
+                offs.append(len(gaps))
+            packed = None
+        for w in list(self.post) + (list(packed[0]) if packed else []):
+            d = self._list(w)
+            ids = sorted(i for i in d if i in lens)
+            if not ids:
+                continue
+            st = self.stat[w]
+            names.append(w)
+            gaps.extend(b - a for a, b in zip([0, *ids], ids))
+            tfs.extend(min(d[i], 255) for i in ids)
+            most.append(min(st[0], 255))
+            fewest.append(st[1])
+            offs.append(len(gaps))
+        ids = array("I", lens)
+        head = {
+            "token": token, "tokens": TOKENS, "total": self.total, "names": names,
+            "offs": offs.tobytes(), "most": most.tobytes(), "fewest": fewest.tobytes(),
+            "ids": ids.tobytes(), "lens": array("I", (lens[i] for i in ids)).tobytes(),
+            "vers": self.vers,
+        }
+        body = {"head": zlib.compress(pickle.dumps(head, 5), 6),
+                "gaps": _Chunked.pack(gaps.tobytes()), "tfs": _Chunked.pack(bytes(tfs))}
+        data = MAGIC + pickle.dumps(body, 5)
+        tmp = f"{path}.{os.getpid()}.tmp"
+        with open(tmp, "wb") as f:
+            f.write(data)
+        os.replace(tmp, path)
+        self.changes = 0
+
+    @classmethod
+    def load(cls, path: str, token: str) -> "Words | None":
+        """The saved index, or None if it is missing, damaged or another memory's."""
+        try:
+            with open(path, "rb") as f:
+                data = f.read()
+            if not data.startswith(MAGIC):
+                return None
+            outer = pickle.loads(memoryview(data)[len(MAGIC):])
+            body = pickle.loads(zlib.decompress(outer["head"]))
+            if body["token"] != token or body.get("tokens") != TOKENS:
+                return None
+            self = cls()
+            ids, lens = array("I"), array("I")
+            ids.frombytes(body["ids"])
+            lens.frombytes(body["lens"])
+            self.lens = dict(zip(ids, lens))
+            self.total = body["total"]
+            self.vers = body["vers"]
+            offs, most, fewest = array("Q"), array("I"), array("I")
+            offs.frombytes(body["offs"])
+            most.frombytes(body["most"])
+            fewest.frombytes(body["fewest"])
+            where = {w: i for i, w in enumerate(body["names"])}
+            self._packed = (where, offs, _Chunked(outer["gaps"]), _Chunked(outer["tfs"]), most, fewest)
+            return self
+        except Exception:  # a torn or foreign copy: rebuild instead
+            return None
