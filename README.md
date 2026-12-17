@@ -431,3 +431,20 @@ what was known at a commit, fading of stale notes, and pins (`pin`,
 `engram-memory-upload.zip` from the release in the Claude app's Upload a plugin
 screen), and `claude-plugin/simulate.py` for
 the simulated sessions that test it.
+
+## An opencode plugin
+
+`opencode-plugin/` holds `opencode-engram-mind`, the same memory for
+[opencode](https://opencode.ai): it registers the Engram server, briefs the
+model when a session starts, shows the notes linked to a file when it's edited,
+logs each session and asks once to save a note after a big change. It shares
+`.git/engram/` with the Claude Code plugin, so both tools see one memory. It
+carries Engram inside and needs only Python 3.10 or newer (on Windows it finds
+`py -3`). One command installs it for every project:
+
+```
+opencode plugin opencode-engram-mind -g
+```
+
+or, from a clone, `opencode plugin ./engram-mind/opencode-plugin -g`. See
+`opencode-plugin/README.md` for options.
