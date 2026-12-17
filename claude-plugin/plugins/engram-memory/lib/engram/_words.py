@@ -26,6 +26,11 @@ from collections import Counter
 from itertools import accumulate
 from typing import Any, Iterable
 
+try:  # scores whole lists at once when numpy is there; plain Python otherwise
+    import numpy as _np
+except ImportError:  # pragma: no cover - numpy is optional
+    _np = None
+
 _WORD = re.compile(r"[a-z0-9]+")
 STOP = frozenset(
     "a an and are as at be but by for from has have i if in into is it its of on or "
@@ -57,6 +62,7 @@ def note_terms(note: Any) -> Counter:
 
 MAGIC = b"ENGRAMW\x00\x02"
 CHUNK = 1 << 16  # postings are saved in pieces this size, each unpacked only when a word in it is read
+KEEP_CHUNKS = 64  # unpacked pieces kept at once (4 MB); older ones are unpacked again when wanted
 
 
 class _Chunked:
@@ -67,12 +73,15 @@ class _Chunked:
 
     def __init__(self, parts: list) -> None:
         self._parts = parts
-        self._got: dict[int, bytes] = {}
+        self._got: dict[int, bytes] = {}  # pieces unpacked lately, oldest use first
 
     def _part(self, i: int) -> bytes:
-        got = self._got.get(i)
+        got = self._got.pop(i, None)
         if got is None:
-            got = self._got[i] = zlib.decompress(self._parts[i])
+            got = zlib.decompress(self._parts[i])
+            if len(self._got) >= KEEP_CHUNKS:
+                del self._got[next(iter(self._got))]
+        self._got[i] = got
         return got
 
     def __getitem__(self, s: slice) -> bytes:
@@ -93,13 +102,83 @@ class _Chunked:
         return [zlib.compress(data[a:a + CHUNK], 6) for a in range(0, len(data), CHUNK)]
 
 
+_INT_TYPES = (int,) if _np is None else (int, _np.integer)
+
+
+class _Lens:
+    """note id -> number of words, as one numpy array (-1 for no note): the
+    dictionary it stands in for costs about ten times the memory, and takes a
+    tenth of a second to build at a million notes."""
+
+    __slots__ = ("a", "n")
+
+    def __init__(self, a=None, n: int = 0) -> None:
+        self.a = _np.full(0, -1.0) if a is None else a
+        self.n = n
+
+    def __len__(self) -> int:
+        return self.n
+
+    def __contains__(self, nid: Any) -> bool:
+        a = self.a
+        if type(nid) is not int and not isinstance(nid, _INT_TYPES):
+            return False
+        return 0 <= nid < len(a) and a[nid] >= 0
+
+    def __getitem__(self, nid: int) -> int:
+        if not (0 <= nid < len(self.a)) or self.a[nid] < 0:
+            raise KeyError(nid)
+        return int(self.a[nid])
+
+    def get(self, nid: int, default: Any = None) -> Any:
+        return self[nid] if nid in self else default
+
+    def __setitem__(self, nid: int, n: int) -> None:
+        a = self.a
+        if nid >= len(a):
+            a = self.a = _np.concatenate((a, _np.full(max(nid + 1 - len(a), len(a) // 2 + 1024), -1.0)))
+        if a[nid] < 0:
+            self.n += 1
+        a[nid] = n
+
+    def pop(self, nid: int) -> int:
+        got = self[nid]
+        self.a[nid] = -1.0
+        self.n -= 1
+        return got
+
+    def ids(self):
+        """The note ids held, ascending, as a numpy array."""
+        return _np.flatnonzero(self.a >= 0)
+
+    def __iter__(self):
+        return iter(self.ids().tolist())
+
+    def keys(self) -> set:
+        return set(self)
+
+    def __eq__(self, other: Any) -> bool:
+        if isinstance(other, (_Lens, dict)):
+            return dict(self.items()) == dict(other.items())
+        return NotImplemented
+
+    __hash__ = None
+
+    def values(self) -> list:
+        return self.a[self.a >= 0].astype(_np.int64).tolist()
+
+    def items(self):
+        got = self.ids()
+        return zip(got.tolist(), self.a[got].astype(_np.int64).tolist())
+
+
 class Words:
     """BM25 over notes, kept in step with a memory as it changes."""
 
     K1, B = 1.2, 0.75
 
     def __init__(self) -> None:
-        self.lens: dict[int, int] = {}  # note id -> number of words
+        self.lens: Any = {} if _np is None else _Lens()  # note id -> number of words
         self.total = 0  # sum of lens
         self.post: dict[str, dict[int, int]] = {}  # word -> {note id: count}
         self.stat: dict[str, list[int]] = {}  # word -> [most counts, fewest words]: score bounds
@@ -107,6 +186,13 @@ class Words:
         self.changes = 0  # puts and drops since the copy on disk
         self.dropped = 0  # notes dropped whose words are still in the lists
         self._packed: tuple | None = None  # words still as read from disk
+        self._arr: dict[str, tuple] = {}  # word -> (note ids, counts) as numpy arrays, for scoring
+        self._scratch = None  # numpy scores and marks, reused by each search
+        # Changes to words still packed as read from disk, kept beside the
+        # packed list instead of unpacking it: word -> [{note id: count} added,
+        # {note ids} taken out]. A remember then costs its own words, not the
+        # length of every list they are in.
+        self._pend: dict[str, list] = {}
 
     # ------------------------------------------------------------ changes
     def _list(self, w: str) -> dict[int, int] | None:
@@ -119,17 +205,44 @@ class Words:
                 g = array("I")
                 g.frombytes(gaps[4 * a:4 * b])
                 d = self.post[w] = dict(zip(accumulate(g), tfs[a:b]))
-                self.stat[w] = [most[i], fewest[i]]
+                if w not in self.stat:
+                    self.stat[w] = [most[i], fewest[i]]
+                pend = self._pend.pop(w, None)
+                if pend is not None:
+                    added, gone = pend
+                    for nid in gone:
+                        d.pop(nid, None)
+                    d.update(added)
         return d
+
+    def _pending(self, w: str) -> list | None:
+        """The changes kept beside a word's packed list, if it is still packed."""
+        pend = self._pend.get(w)
+        if pend is None and w not in self.post and self._packed is not None:
+            where, most, fewest = self._packed[0], self._packed[4], self._packed[5]
+            i = where.get(w)
+            if i is not None:
+                pend = self._pend[w] = [{}, set()]
+                if w not in self.stat:
+                    self.stat[w] = [most[i], fewest[i]]
+        return pend
 
     def _unlist(self, nid: int, old: Any) -> None:
         """Take a note's words out of the lists."""
         if old is not None:
             for w in note_terms(old):
+                pend = self._pending(w)
+                if pend is not None:
+                    if pend[0].pop(nid, None) is None:
+                        pend[1].add(nid)
+                    self._arr.pop(w, None)
+                    continue
                 d = self._list(w)
                 if d:
                     d.pop(nid, None)
+                    self._arr.pop(w, None)
             return
+        self._arr.clear()
         for w in list(self.post) + list(self._packed[0] if self._packed else ()):
             d = self._list(w)
             if d:
@@ -143,11 +256,17 @@ class Words:
         terms = note_terms(note)
         self.lens[nid] = n = sum(terms.values())
         self.total += n
+        arr = self._arr
         for w, tf in terms.items():
-            d = self._list(w)
-            if d is None:
-                d = self.post[w] = {}
-            d[nid] = tf
+            pend = self._pending(w)
+            if pend is not None:
+                pend[0][nid] = tf
+            else:
+                d = self._list(w)
+                if d is None:
+                    d = self.post[w] = {}
+                d[nid] = tf
+            arr.pop(w, None)
             st = self.stat.get(w)
             if st is None:
                 self.stat[w] = [tf, n]
@@ -177,32 +296,43 @@ class Words:
 
     # ------------------------------------------------------------ scoring
     def top(self, query: str, k: int | None = None, among: set[int] | None = None,
-            stats: tuple | None = None) -> tuple[dict[int, float], float]:
+            stats: tuple | None = None, mask: Any = None, arrays: bool = False) -> tuple:
         """BM25 scores of the notes in ``among`` (all, by default) that could
         be among the ``k`` best, and a bound: no note left out scores above it.
 
         With ``k=None`` every note sharing a word is scored and the bound is 0.
         ``stats`` (notes, words in all, {word: notes holding it}) scores as if
         the index held only some notes, such as the notes as they were at a time.
+        ``mask``, with numpy, is ``among`` as a boolean array by note id, kept
+        by the caller so a large set need not be turned into one each time.
+        ``arrays``, with numpy, gives (ids, scores, bound) as numpy arrays.
+
+        With numpy each word's list is scored in one step; the scores, and so
+        the answer, are the same to the last bit as the plain loop's.
         """
         terms = set(words(query))
         n, total, dfs = stats if stats is not None else (len(self.lens), self.total, None)
         if not terms or not n:
+            if arrays and _np is not None:
+                return _np.zeros(0, _np.int64), _np.zeros(0), 0.0
             return {}, 0.0
         avg = total / n or 1.0
         k1 = self.K1
         k0, kl = k1 * (1 - self.B), k1 * self.B / avg
+        fast = _np is not None
         plan = []
         for w in terms:
-            d = self._list(w)
-            if not d:
+            d = self._arrays(w) if fast else self._list(w)
+            if d is None or not len(d[0] if fast else d):
                 continue
-            df = len(d) if dfs is None else dfs.get(w, 0)
+            df = len(d[0] if fast else d) if dfs is None else dfs.get(w, 0)
             weight = math.log(1 + (n - df + 0.5) / (df + 0.5)) * (k1 + 1)
             most, fewest = self.stat[w]
             plan.append((weight * most / (most + k0 + kl * fewest), weight, d))
         plan.sort(key=lambda p: -p[0])
         rest = sum(p[0] for p in plan)  # the most the words still to come can add
+        if fast:
+            return self._top_np(plan, rest, k, among, mask, k0, kl, arrays)
         lens = self.lens
         acc: dict[int, float] = {}
         cut, closed = 0.0, False
@@ -249,6 +379,116 @@ class Words:
             rest -= bound
         return acc, cut
 
+    # ------------------------------------------------------- numpy scoring
+    def _arrays(self, w: str) -> tuple | None:
+        """A word's list as (note ids, counts) numpy arrays, in the list's
+        order, made straight from the saved bytes when it was never changed."""
+        got = self._arr.get(w)
+        if got is not None:
+            return got
+        np = _np
+        d = self.post.get(w)
+        if d is not None:
+            ids = np.fromiter(d.keys(), np.int64, len(d))
+            tfs = np.fromiter(d.values(), np.float64, len(d))
+        elif self._packed is not None and w in self._packed[0]:
+            where, offs, gaps, tfb, most, fewest = self._packed
+            i = where[w]
+            a, b = offs[i], offs[i + 1]
+            ids = np.cumsum(np.frombuffer(gaps[4 * a:4 * b], dtype=np.uint32), dtype=np.int64)
+            tfs = np.frombuffer(tfb[a:b], dtype=np.uint8).astype(np.float64)
+            if w not in self.stat:
+                self.stat[w] = [most[i], fewest[i]]
+            pend = self._pend.get(w)
+            if pend is not None:
+                added, gone = pend
+                if gone or added:
+                    keep = ~np.isin(ids, np.fromiter(gone | added.keys(), np.int64))
+                    ids, tfs = ids[keep], tfs[keep]
+                if added:
+                    ids = np.concatenate((ids, np.fromiter(added.keys(), np.int64, len(added))))
+                    tfs = np.concatenate((tfs, np.fromiter(added.values(), np.float64, len(added))))
+        else:
+            return None
+        got = self._arr[w] = (ids, tfs)
+        return got
+
+    def _lens_np(self):
+        return self.lens.a
+
+    def _top_np(self, plan, rest, k, among, mask, k0, kl, arrays=False) -> tuple:
+        """top() with each word's list scored in one numpy step. It follows the
+        plain loop exactly: the same words in the same order, the same sums in
+        the same order, the same notes let go at the same point."""
+        np = _np
+        la = self._lens_np()
+        cap = len(la)
+        if among is not None:
+            if mask is None:
+                got = np.fromiter(among, np.int64, len(among))
+                mask = np.zeros(cap, dtype=bool)
+                mask[got[(got >= 0) & (got < cap)]] = True
+            elif len(mask) < cap:
+                mask = np.concatenate((mask, np.zeros(cap - len(mask), dtype=bool)))
+        sc = self._scratch
+        if sc is None or len(sc[0]) < cap:
+            sc = self._scratch = (np.zeros(cap), np.zeros(cap, dtype=bool))
+        score, seen = sc
+        touched: list = []  # the notes met, in the order first met
+        n_seen = 0
+        cut, closed = 0.0, False
+        try:
+            for bound, weight, (ids, tfs) in plan:
+                if not closed and k and n_seen >= k:
+                    met = np.concatenate(touched) if len(touched) > 1 else touched[0]
+                    touched = [met]
+                    vals = score[met]
+                    theta = np.partition(vals, len(vals) - k)[len(vals) - k]
+                    if rest <= theta:  # a note not seen yet can no longer reach the top k
+                        closed, cut = True, rest
+                        reach = vals + rest
+                        keep = reach >= theta
+                        if not keep.all():
+                            out = reach[~keep]
+                            most = float(out.max())
+                            if most > cut:
+                                cut = most
+                            gone = met[~keep]
+                            score[gone] = 0.0
+                            seen[gone] = False
+                            touched = [met[keep]]
+                if closed:
+                    ok = ids < cap
+                    if not ok.all():
+                        ids, tfs = ids[ok], tfs[ok]
+                    pick = seen[ids]
+                    i2, t2 = ids[pick], tfs[pick]
+                    score[i2] += weight * t2 / (t2 + k0 + kl * la[i2])
+                else:
+                    if len(ids) and int(ids.max()) >= cap:
+                        ok = ids < cap
+                        ids, tfs = ids[ok], tfs[ok]
+                    m = la[ids]
+                    ok = m >= 0
+                    if mask is not None:
+                        ok &= mask[ids]
+                    i2, t2, m2 = ids[ok], tfs[ok], m[ok]
+                    score[i2] += weight * t2 / (t2 + k0 + kl * m2)
+                    new = i2[~seen[i2]]
+                    seen[new] = True
+                    touched.append(new)
+                    n_seen += len(new)
+                rest -= bound
+            met = (np.concatenate(touched) if len(touched) > 1 else touched[0]) if touched else np.zeros(0, np.int64)
+            vals = score[met]
+        finally:
+            for t in touched:
+                score[t] = 0.0
+                seen[t] = False
+        if arrays:
+            return met, vals, cut
+        return dict(zip(met.tolist(), vals.tolist())), cut
+
     def weights(self, query: str, stats: tuple | None = None) -> tuple[dict[str, float], float, float]:
         """Each query word's weight, and the length terms, to score a text
         that is not in the index (an older version of a note) on the same
@@ -260,8 +500,8 @@ class Words:
         out = {}
         for w in set(words(query)):
             if dfs is None:
-                d = self._list(w)
-                df = len(d) if d else 0
+                d = self._arrays(w) if _np is not None else self._list(w)
+                df = 0 if d is None else len(d[0]) if _np is not None else len(d)
             else:
                 df = dfs.get(w, 0)
             out[w] = math.log(1 + (n - df + 0.5) / (df + 0.5)) * (k1 + 1)
@@ -277,6 +517,8 @@ class Words:
     # --------------------------------------------------------------- disk
     def save(self, path: str, token: str) -> None:
         """Write the index next to the memory file, replacing any older copy."""
+        for w in list(self._pend):
+            self._list(w)  # fold kept changes into their lists before writing
         lens = self.lens
         names: list[str] = []
         offs, gaps = array("Q", [0]), array("I")
@@ -307,11 +549,17 @@ class Words:
             most.append(min(st[0], 255))
             fewest.append(st[1])
             offs.append(len(gaps))
-        ids = array("I", lens)
+        if type(lens) is _Lens:
+            got = lens.ids()
+            ids = array("I", got.astype(_np.uint32).tobytes())
+            lens_bytes = lens.a[got].astype(_np.uint32).tobytes()
+        else:
+            ids = array("I", lens)
+            lens_bytes = array("I", (lens[i] for i in ids)).tobytes()
         head = {
             "token": token, "tokens": TOKENS, "total": self.total, "names": names,
             "offs": offs.tobytes(), "most": most.tobytes(), "fewest": fewest.tobytes(),
-            "ids": ids.tobytes(), "lens": array("I", (lens[i] for i in ids)).tobytes(),
+            "ids": ids.tobytes(), "lens": lens_bytes,
             "vers": self.vers,
         }
         body = {"head": zlib.compress(pickle.dumps(head, 5), 6),
@@ -339,7 +587,12 @@ class Words:
             ids, lens = array("I"), array("I")
             ids.frombytes(body["ids"])
             lens.frombytes(body["lens"])
-            self.lens = dict(zip(ids, lens))
+            if _np is None:
+                self.lens = dict(zip(ids, lens))
+            elif len(ids):
+                la = _np.full(max(ids) + 1, -1.0)
+                la[_np.frombuffer(ids, dtype=_np.uint32).astype(_np.int64)] = _np.frombuffer(lens, dtype=_np.uint32)
+                self.lens = _Lens(la, len(ids))
             self.total = body["total"]
             self.vers = body["vers"]
             offs, most, fewest = array("Q"), array("I"), array("I")

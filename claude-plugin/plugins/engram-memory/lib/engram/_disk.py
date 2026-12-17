@@ -17,6 +17,8 @@ ignored, so the file always opens to the last complete save.
 """
 from __future__ import annotations
 
+import collections
+import concurrent.futures
 import mmap
 import os
 import pickle
@@ -25,15 +27,19 @@ import sys
 import time
 import zlib
 try:
+    import numpy as _np
+except ImportError:  # optional: without it a saved file has no hash table for its dictionaries
+    _np = None
+try:
     import fcntl
 except ImportError:  # Windows: saves are not locked against other processes
     fcntl = None
 from array import array
-from collections import defaultdict
+from collections import OrderedDict, defaultdict
 from typing import Any
 
 from . import _bits
-from ._store import Column, Store, build_lookup, key
+from ._store import Column, Store, build_lookup, key, stable_hash
 from ._types import DamagedFile, FileChanged
 
 # Windows cannot replace or shorten a file that another process has mapped, so
@@ -55,10 +61,11 @@ KINDS = {4: (BLOCK, SNAPSHOT, DELTA), 5: (BLOCK, SNAPSHOT, DELTA),
          6: (BLOCK, SNAPSHOT, DELTA, SNAPSHOT_Z, DELTA_Z)}
 NUMBERS = True  # compress the number arrays read at open too (False: smaller file loses, faster open wins)
 PAGE = 2048  # values per page: a column with more is saved in pages, read one at a time
+KEEP_PAGES = 48  # unchanged pages kept unpacked at once; the rest are read again when wanted
 LEVEL = 6  # zlib level for snapshots; saves appended later use 1, as they are small and frequent
 RECORDS = ("_pid", "_row", "_str", "_enc", "_touch", "_recalls", "_encodings", "_flags")
 SKIP = {"_stores", "_disk", "_dirty", "_pdirty", "_hnew", "_episode", "_kinds", "_where",
-        "_refpos", "_cache", "_rplans", "_rtypes", "_wgen", "_cache_mode", "_frozen", "clock", *RECORDS}  # the clock is not saved: open() takes one
+        "_refpos", "_cache", "_rplans", "_rtypes", "_wgen", "_cache_mode", "_frozen", "_changed", "clock", *RECORDS}  # the clock is not saved: open() takes one
 SETTINGS = {"rebuild": "rebuild", "merge_repeats": "merge_repeats", "half_life": "half_life",
             "learning_rate": "learning_rate", "hebbian_rate": "hebbian_rate",
             "clock": "clock", "receptors": "_receptors", "cache": "cache_size"}
@@ -174,22 +181,110 @@ class _Writer:
         return self.frame(kind, data)
 
 
+class _Place:
+    """Where a block went in the file: filled in once it is written."""
+
+    __slots__ = ("at",)
+
+    def __init__(self) -> None:
+        self.at: tuple = ()
+
+
+def _placed(obj):
+    """obj with every _Place swapped for the position it was given."""
+    if type(obj) is _Place:
+        return obj.at
+    if type(obj) is dict:
+        return {k: _placed(v) for k, v in obj.items()}
+    if type(obj) is list:
+        return [_placed(v) for v in obj]
+    return obj
+
+
+class _Packer(_Writer):
+    """A snapshot writer that compresses its blocks on a few threads (zlib
+    lets go of the interpreter while it works), so folding a large memory
+    takes a fraction of the time. Blocks still go into the file in the order
+    given; at most a few wait, unwritten, at once, so memory stays flat.
+    block() returns a _Place, filled in when the block is written; call
+    drain() before reading one."""
+
+    def __init__(self, f, at: int, version: int = 6) -> None:
+        super().__init__(f, at, version)
+        workers = min(8, os.cpu_count() or 1)
+        self.pool = None
+        if workers > 1 and version >= 6:
+            import concurrent.futures
+            self.pool = concurrent.futures.ThreadPoolExecutor(workers)
+        self.ahead = 2 * workers
+        self.waiting: collections.deque = collections.deque()
+
+    def block(self, payload, pack: bool = True):
+        place = _Place()
+        if self.pool is None:
+            place.at = _Writer.block(self, payload, pack)
+            return place
+        data = memoryview(payload).cast("B")
+        job = self.pool.submit(zlib.compress, data, LEVEL) if len(data) >= 256 and pack else None
+        self.waiting.append((place, data, job))
+        while len(self.waiting) > self.ahead:
+            self._put()
+        return place
+
+    def _put(self) -> None:
+        place, data, job = self.waiting.popleft()
+        packed = job.result() if job is not None else None
+        n = len(data)
+        if packed is not None and len(packed) < n * 0.9:
+            place.at = (self.frame(BLOCK, packed), len(packed), n)
+        else:
+            place.at = (self.frame(BLOCK, data), n, 0)
+
+    def drain(self) -> None:
+        while self.waiting:
+            self._put()
+
+    def close(self) -> None:
+        self.waiting.clear()
+        if self.pool is not None:
+            self.pool.shutdown(cancel_futures=True)
+            self.pool = None
+
+
 class _Paged:
     """A column's values as saved in pages: a page is read and unpacked the
     first time one of its values is wanted, so reading a few notes from a
-    large file does not unpack every text in it. Works as a list for every
-    use a column makes of its values; pickles as a plain list."""
+    large file does not unpack every text in it. Only the pages used lately
+    stay unpacked (KEEP_PAGES of them, besides pages changed since opening):
+    the rest are let go and read again when wanted. Works as a list for
+    every use a column makes of its values; pickles as a plain list."""
 
-    __slots__ = ("_view", "_where", "_got", "_n")
+    __slots__ = ("_view", "_where", "_got", "_n", "_used", "_changed")
 
     def __init__(self, view, where: list, n: int) -> None:
         self._view, self._where, self._n = view, where, n
         self._got: list = [None] * len(where)
+        self._used: OrderedDict[int, None] = OrderedDict()  # unchanged pages unpacked, oldest use first
+        self._changed: set[int] = set()  # pages changed since opening: kept
 
     def _page(self, p: int) -> list:
         got = self._got[p]
         if got is None:
             got = self._got[p] = pickle.loads(_block(self._view, self._where[p]))
+            if p not in self._changed:
+                self._used[p] = None
+                if len(self._used) > KEEP_PAGES:
+                    old, _ = self._used.popitem(last=False)
+                    self._got[old] = None
+        elif p in self._used:
+            self._used.move_to_end(p)
+        return got
+
+    def _changing(self, p: int) -> list:
+        got = self._page(p)
+        if p not in self._changed:
+            self._changed.add(p)
+            self._used.pop(p, None)
         return got
 
     def __len__(self) -> int:
@@ -209,14 +304,15 @@ class _Paged:
             i += self._n
         if not 0 <= i < self._n:
             raise IndexError(i)
-        self._page(i // PAGE)[i % PAGE] = value
+        self._changing(i // PAGE)[i % PAGE] = value
 
     def append(self, value: Any) -> None:
         p = self._n // PAGE
         if p == len(self._got):
             self._got.append([])
             self._where.append(None)
-        self._page(p).append(value)
+            self._changed.add(p)
+        self._changing(p).append(value)
         self._n += 1
 
     def __iter__(self):
@@ -227,12 +323,26 @@ class _Paged:
         return list, (list(self),)
 
 
-def _block(view, where: tuple):
-    """A block's bytes, unpacked if it was stored compressed."""
+def _block(view, where: tuple, ready: dict | None = None):
+    """A block's bytes, unpacked if it was stored compressed (or taken from
+    ``ready``, blocks already unpacked)."""
     off, n = where[0], where[1]
     if len(where) > 2 and where[2]:
-        return memoryview(zlib.decompress(view[off:off + n]))
+        got = ready.pop(off, None) if ready else None
+        return memoryview(got if got is not None else zlib.decompress(view[off:off + n]))
     return view[off:off + n]
+
+
+def _unpack_all(view, places: list) -> dict:
+    """Unpack many compressed blocks at once on a few threads (zlib lets go
+    of the interpreter lock while it works): offset -> bytes."""
+    places = [p for p in places if len(p) > 2 and p[2]]
+    workers = min(8, os.cpu_count() or 1, len(places))
+    if workers < 2 or sum(p[1] for p in places) < (1 << 20):
+        return {}
+    unpack = lambda p: zlib.decompress(view[p[0]:p[0] + p[1]])  # noqa: E731
+    with concurrent.futures.ThreadPoolExecutor(workers) as pool:
+        return dict(zip((p[0] for p in places), pool.map(unpack, places)))
 
 
 # ------------------------------------------------------------------ saving
@@ -267,7 +377,27 @@ def _materialize(cx) -> None:
             col.values, col.first  # noqa: B018 - loads them
             if type(col.values) is _Paged:
                 col.values = list(col.values)
+            if col._built() is None:
+                if col._hidx is not None:  # keep finding values without the file being replaced
+                    table = tuple(array("I", a) for a in col._hidx())
+                    col._hidx = lambda table=table: table
+                else:
+                    col.lookup  # noqa: B018 - builds it
             col._load = None
+
+
+def _hash_index(vals: list):
+    """A paged column's values as a sorted table of stable hashes and their
+    codes, so a file opened later can find a value without building the whole
+    dictionary. None without numpy, or if a value is of a kind it cannot hash."""
+    if _np is None:
+        return None
+    hashes = [stable_hash(v) for v in vals]
+    if None in hashes:
+        return None
+    h = _np.fromiter(hashes, dtype=_np.uint32, count=len(hashes))
+    order = _np.argsort(h, kind="stable")
+    return array("I", h[order].tobytes()), array("I", order.astype(_np.uint32).tobytes())
 
 
 def _write_snapshot(cx, path: str) -> None:
@@ -275,30 +405,38 @@ def _write_snapshot(cx, path: str) -> None:
     meta: dict[str, Any] = {"byteorder": sys.byteorder, "bits": _bits.BACKEND}
     with open(tmp, "wb") as f:
         f.write(MAGIC)
-        w = _Writer(f, len(MAGIC))
+        w = _Packer(f, len(MAGIC))
         meta["records"] = {}
-        for name in RECORDS:
-            arr = getattr(cx, name)
-            meta["records"][name] = (*w.block(arr, NUMBERS), arr.typecode)  # where..., typecode
-        stores = {}
-        for pid, st in cx._stores.items():
-            cols = []
-            for col in st.cols:
-                entry = {"codes": w.block(col.codes, NUMBERS), "free": list(col.free), "index": None}
-                vals = col.values
-                if w.version >= 6 and len(vals) > PAGE:
-                    vals = list(vals)
-                    entry["pages"] = [w.block(pickle.dumps(vals[a:a + PAGE], 5))
-                                      for a in range(0, len(vals), PAGE)]
-                    entry["n"] = len(vals)
-                else:
-                    entry["values"] = w.block(pickle.dumps(vals, 5))
-                if col.first is not None:
-                    index = (bytes(col.first), {c: _bits.dumps(b) for c, b in col.bits.items()})
-                    entry["index"] = w.block(pickle.dumps(index, 5))
-                cols.append(entry)
-            stores[pid] = {"eids": w.block(st.eids, NUMBERS), "live": st.live, "cols": cols}
-        meta["stores"] = stores
+        try:
+            for name in RECORDS:
+                arr = getattr(cx, name)
+                meta["records"][name] = [w.block(arr, NUMBERS), arr.typecode]  # where..., typecode
+            stores = {}
+            for pid, st in cx._stores.items():
+                cols = []
+                for col in st.cols:
+                    entry = {"codes": w.block(col.codes, NUMBERS), "free": list(col.free), "index": None}
+                    vals = col.values
+                    if w.version >= 6 and len(vals) > PAGE:
+                        vals = list(vals)
+                        entry["pages"] = [w.block(pickle.dumps(vals[a:a + PAGE], 5))
+                                          for a in range(0, len(vals), PAGE)]
+                        entry["n"] = len(vals)
+                        hidx = _hash_index(vals)
+                        if hidx is not None:
+                            entry["hidx"] = [w.block(hidx[0], NUMBERS), w.block(hidx[1], NUMBERS)]
+                    else:
+                        entry["values"] = w.block(pickle.dumps(vals, 5))
+                    if col.first is not None:
+                        index = (bytes(col.first), {c: _bits.dumps(b) for c, b in col.bits.items()})
+                        entry["index"] = w.block(pickle.dumps(index, 5))
+                    cols.append(entry)
+                stores[pid] = {"eids": w.block(st.eids, NUMBERS), "live": st.live, "cols": cols}
+            w.drain()
+        finally:
+            w.close()
+        meta["records"] = {k: (*v[0].at, v[1]) for k, v in meta["records"].items()}
+        meta["stores"] = _placed(stores)
         meta["state"] = _state(cx)
         w.record(SNAPSHOT, meta)
         f.flush()
@@ -389,6 +527,7 @@ def _append_delta(cx, disk: Disk) -> None:
         os.fsync(f.fileno())
         end = w.at
     _attach(cx, disk.path, end, disk.maps, disk.version)
+    cx._disk.base = disk.base  # still the snapshot's end: appended saves add up until a fold
 
 
 # ----------------------------------------------------------------- opening
@@ -413,7 +552,7 @@ def open_cortex(cls, path: str, settings: dict):
     if version is None:
         raise DamagedFile(f"{path} is not an engram file (or its first bytes are damaged)")
     snapshot, deltas, end = None, [], len(MAGIC)
-    at = len(MAGIC)
+    at = snap_end = len(MAGIC)
     while at + FRAME.size <= size:
         got = _frame_ok(mm, at, size, version)
         if got is None:
@@ -427,6 +566,7 @@ def open_cortex(cls, path: str, settings: dict):
                 payload = zlib.decompress(payload)
             if kind in (SNAPSHOT, SNAPSHOT_Z):
                 snapshot = pickle.loads(payload)
+                snap_end = stop
             else:
                 deltas.append(pickle.loads(payload))
         at = end = stop
@@ -446,9 +586,12 @@ def open_cortex(cls, path: str, settings: dict):
             setattr(cx, attr, list(value) if name == "receptors" else value)
     native = snapshot["byteorder"] == sys.byteorder
     view = memoryview(mm)
+    ready = _unpack_all(view, [rec[:-1] for rec in snapshot["records"].values()]
+                        + [where for entry in snapshot["stores"].values()
+                           for where in [entry["eids"]] + [c["codes"] for c in entry["cols"]]])
     for name, rec in snapshot["records"].items():
         arr = array(rec[-1])
-        arr.frombytes(_block(view, rec[:-1]))
+        arr.frombytes(_block(view, rec[:-1], ready))
         if not native:
             arr.byteswap()
         setattr(cx, name, arr)
@@ -456,21 +599,25 @@ def open_cortex(cls, path: str, settings: dict):
     cx._stores = {}
     for pid, entry in snapshot["stores"].items():
         st = Store(0, False)
-        st.eids = _codes(view, entry["eids"], native)
+        st.eids = _codes(view, entry["eids"], native, ready)
         st.live = entry["live"]
         st.frozen = native
-        st.cols = [_lazy_column(view, c, st, cx._indexed, same_bits, native)
+        st.cols = [_lazy_column(view, c, st, cx._indexed, same_bits, native, ready)
                    for c in entry["cols"]]
         cx._stores[pid] = st
     cx._disk = None
     for delta in deltas:
         _apply_delta(cx, delta)
     _attach(cx, path, end, [mm], version)
+    # The saves appended after the snapshot count as appended, so the next
+    # save folds them in once they outgrow it, however often the file was
+    # reopened; counting them as part of the base would let them pile up.
+    cx._disk.base = snap_end
     return cx
 
 
-def _codes(view: memoryview, where: tuple, native: bool):
-    codes = _block(view, where).cast("I")
+def _codes(view: memoryview, where: tuple, native: bool, ready: dict | None = None):
+    codes = _block(view, where, ready).cast("I")
     if native:
         return codes
     arr = array("I")
@@ -480,12 +627,20 @@ def _codes(view: memoryview, where: tuple, native: bool):
 
 
 def _lazy_column(view: memoryview, entry: dict, store: Store, indexed: bool,
-                 same_bits: bool, native: bool) -> Column:
+                 same_bits: bool, native: bool, ready: dict | None = None) -> Column:
     col = Column.__new__(Column)
-    col.codes = _codes(view, entry["codes"], native)
+    col.codes = _codes(view, entry["codes"], native, ready)
     col.free = list(entry["free"])
     col.order = None
-    free = set(col.free)
+    col._extra = col._hidx = None
+    if "hidx" in entry and native:
+        got = []
+
+        def hidx():
+            if not got:
+                got.append((_codes(view, entry["hidx"][0], True), _codes(view, entry["hidx"][1], True)))
+            return got[0]
+        col._extra, col._hidx = {}, hidx
 
     def load(col: Column, name: str) -> None:
         if name == "values":
@@ -494,7 +649,10 @@ def _lazy_column(view: memoryview, entry: dict, store: Store, indexed: bool,
             else:
                 col.values = pickle.loads(_block(view, entry["values"]))
         elif name == "lookup":
-            col.lookup = build_lookup(col.values, free)
+            # Values added or dropped since opening are in the values list and
+            # the free list already.
+            col.lookup = build_lookup(col.values, col.free)
+            col._extra = col._hidx = None
         elif entry["index"] is not None and same_bits and native:
             first, bits = pickle.loads(_block(view, entry["index"]))
             col.first = array("i")
@@ -566,11 +724,15 @@ def _apply_delta(cx, d: dict) -> None:
                 now = col.values[col.codes[row]]
                 if now != v or type(now) is not type(v) or key(now) != key(v):
                     st.set(row, pos, v)
+        run: list = []  # rows added in a row, added together
         for eid, vals in s["new"]:
             if vals is None:  # added and forgotten between two saves
+                st.add_many(run)
+                run = []
                 st.thaw()
                 st.eids.append(0)
                 for col in st.cols:
                     col.codes.append(0)
             else:
-                st.add(eid, vals)
+                run.append((eid, vals))
+        st.add_many(run)

@@ -223,6 +223,33 @@ TOOLS: list[dict[str, Any]] = [
         "annotations": {"readOnlyHint": False, "destructiveHint": True},
     },
     {
+        "name": "focus",
+        "title": "Focus on a topic",
+        "description": "Say what this session is working on (e.g. 'the settings screen'), so "
+                       "memory reads the closest topics ahead of the next recalls. Only helps a "
+                       "large memory with meaning search on; harmless otherwise.",
+        "inputSchema": {"type": "object", "properties": {
+            "about": {"type": "string", "description": "What the work is about, in a few words"},
+            "place": {"type": "string", "description":
+                      "The project or repository (default: the folder this session runs in)"}}},
+        "annotations": {"readOnlyHint": True, "idempotentHint": True},
+    },
+    {
+        "name": "export",
+        "title": "Export memory to Markdown",
+        "description": "Write the memory back out as Markdown files in a folder: one file per "
+                       "file the notes came from, each note under its heading. Only when the "
+                       "user asks. Files already in the folder are not replaced unless "
+                       "overwrite is true; other files there are never touched.",
+        "inputSchema": {"type": "object", "required": ["folder"], "properties": {
+            "folder": {"type": "string", "description": "The folder to write into"},
+            "outdated": {"type": "boolean", "description": "Also write outdated notes (default false)"},
+            "meta": {"type": "boolean", "description":
+                     "Add a hidden comment after each note with its id, kind, status and strength"},
+            "overwrite": {"type": "boolean", "description": "Replace files already there (default false)"}}},
+        "annotations": {"readOnlyHint": False, "destructiveHint": False},
+    },
+    {
         "name": "start_plan",
         "title": "Start a plan",
         "description": "Work in a copy of memory: from now on what you remember, update or "
@@ -295,7 +322,7 @@ class Server:
             "history": self.history,
             "changes": self.changes, "related": self.related, "repeats": self.repeats,
             "corrections": self.corrections, "fold_repeats": self.fold_repeats,
-            "sleep": self.sleep, "start_plan": self.start_plan, "plan_changes": self.plan_changes,
+            "sleep": self.sleep, "focus": self.focus, "export": self.export, "start_plan": self.start_plan, "plan_changes": self.plan_changes,
             "merge_plan": self.merge_plan, "drop_plan": self.drop_plan,
         }
         self._plan: tuple[str, Mind] | None = None
@@ -431,6 +458,24 @@ class Server:
         msg = (f"Folded {removed} repeated notes into the notes they repeat."
                if removed else "No repeats to fold.")
         return msg, {"removed": removed}
+
+    def focus(self, a: dict) -> tuple[str, dict]:
+        n = self.mind.focus(a.get("place") or None, a.get("about") or None)
+        if not n:
+            return "Noted. This memory is small enough that every note is ready already.", {"topics": 0}
+        return f"Read {n} likely topics ahead.", {"topics": n}
+
+    def export(self, a: dict) -> tuple[str, dict]:
+        folder = os.path.expanduser(str(a.get("folder") or ""))
+        if not folder:
+            raise ValueError("say which folder to write into")
+        try:
+            r = self.cur.export_markdown(folder, outdated=a.get("outdated") is True,
+                                         meta=a.get("meta") is True, overwrite=a.get("overwrite") is True)
+        except FileExistsError as e:
+            return (f"Nothing written: {e} is already there. Pick an empty folder, or pass "
+                    "overwrite to replace the files the export writes."), {"written": False}
+        return f"Wrote {r['notes']} notes into {r['files']} files in {r['folder']}.", {"written": True, **r}
 
     def sleep(self, a: dict) -> tuple[str, dict]:
         apply = a.get("apply") is True
@@ -596,10 +641,15 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--rerank", default=os.environ.get("ENGRAM_RERANK", ""),
                     help="reranker that rereads the best notes: fastembed[:MODEL] "
                          "(default $ENGRAM_RERANK; off when empty)")
+    ap.add_argument("--place", default=os.environ.get("ENGRAM_PLACE", ""),
+                    help="where the memory is used, to learn its usual topics (default "
+                         "$ENGRAM_PLACE, else the current folder's name)")
     args = ap.parse_args(argv)
     from .meaning import from_spec, reranker_from_spec
+    place = args.place or os.path.basename(os.getcwd()) or None
     with Mind(os.path.expanduser(args.store), half_life=args.half_life,
-              embed=from_spec(args.embed), rerank=reranker_from_spec(args.rerank)) as mind:
+              embed=from_spec(args.embed), rerank=reranker_from_spec(args.rerank),
+              place=place) as mind:
         Server(mind).serve()
 
 

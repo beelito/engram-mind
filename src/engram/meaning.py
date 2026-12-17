@@ -34,12 +34,16 @@ from __future__ import annotations
 
 import json
 import math
+import mmap
 import os
 import struct
 import sys
+import weakref
 import zlib
 from array import array
 from typing import Any, Callable, Iterable, Sequence
+
+from . import _deep
 
 try:  # fast search when numpy is there; plain Python otherwise
     import numpy as _np
@@ -49,9 +53,13 @@ except ImportError:  # pragma: no cover - depends on the machine
 __all__ = ["embedder", "from_spec", "fastembed", "sentence_transformers", "ollama", "Vectors", "name_of",
            "reranker", "reranker_from_spec", "fastembed_reranker"]
 
-_MAGIC = b"ENGRAM-VECTORS 1\n"
+_MAGIC = b"ENGRAM-VECTORS 1\n"  # the first layout, still read
+_MAGIC2 = b"ENGRAM-VECTORS 2\n"
 TOP = 100  # meaning matches looked at per query
 BATCH = 64  # notes embedded per call
+DEEP_MIN = 50_000  # vectors before they move to a deep layer on disk (with numpy)
+DEEP_FRESH = 0.1  # share of fresh or replaced rows that brings a consolidation
+DIRECT = 2  # a filter that leaves more than this many times RESCORE deep rows has them narrowed by their gist first
 
 
 def name_of(embed: Callable) -> str:
@@ -76,24 +84,108 @@ def _unit(vec: Sequence[float]) -> array:
 
 
 class Vectors:
-    """One unit vector per note, for the text it holds now."""
+    """One unit vector per note, for the text it holds now.
+
+    Two layers, like a brain's: the **fresh** layer holds vectors written
+    lately, in memory, one block of 32-bit floats searched in full; the
+    **deep** layer holds the rest on disk, sorted into topics, with only a
+    48-byte gist of each kept in memory (see :mod:`engram._deep`). A save
+    appends what changed; once the fresh layer grows past a share of the
+    whole (or the store passes DEEP_MIN notes), the save consolidates both
+    into a new deep layer, as sleep moves the day's memories into long-term
+    store. Small stores never get a deep layer: every vector stays in
+    memory, searched exactly. On disk the numbers are 16-bit floats."""
 
     def __init__(self, model: str, token: str | None = None) -> None:
         self.model = model
         self.token = token  # the store these belong to
         self.dim: int | None = None
-        self.by: dict[int, tuple[int, array]] = {}  # note id -> (text fingerprint, vector)
         self.changes = 0
-        self._mat: tuple | None = None  # (ids, matrix) for numpy, rebuilt after a change
+        self._row: dict[int, int] = {}  # note id -> its row (fresh layer)
+        self._ids = array("q")  # row -> note id
+        self._fps = array("I")  # row -> text fingerprint
+        self._flat = array("f")  # every row's numbers, one row after another
+        self._shared = False  # the rows belong to another set: copy them before changing them
+        self._owner: "Vectors | None" = None  # that set, while shared
+        self._kids: list = []  # weak references to copies sharing these rows
+        self._file: str | None = None  # the file these match, but for what is pending
+        self._pending: set[int] = set()  # ids put or dropped since that file was written
+        self._dead = 0  # rows in that file that later rows replaced or dropped
+        self._live_on_disk = 0
+        self._deep: Any = None  # the deep layer (_deep.Deep), or None
+        self._alive: Any = None  # deep row -> still this note's vector (numpy bools)
+        self._dlive = 0  # deep rows alive
+        self.heat: dict[str, dict[int, list[float]]] = {}  # place -> topic -> [heat, when]
+        self.heat_changed = False
+
+    @property
+    def by(self) -> Any:
+        """The notes that have a vector (as keys)."""
+        if self._deep is None:
+            return self._row
+        return _Have(self)
+
+    def __len__(self) -> int:
+        return len(self._row) + self._dlive
 
     def copy(self) -> "Vectors":
+        """A copy that shares the rows until either side changes them."""
+        owner = self._owner if self._shared else self
         out = Vectors(self.model, self.token)
-        out.dim, out.by = self.dim, dict(self.by)
+        out.dim, out._row, out._ids, out._fps, out._flat = self.dim, self._row, self._ids, self._fps, self._flat
+        out._deep, out._alive, out._dlive = self._deep, self._alive, self._dlive
+        out.heat = {p: {t: list(h) for t, h in got.items()} for p, got in self.heat.items()}
+        out._shared, out._owner = True, owner
+        owner._kids.append(weakref.ref(out))
         return out
 
+    def _own(self) -> None:
+        """Before a change: a copy takes rows of its own; the owner first
+        hands its rows to every copy still sharing them."""
+        if self._shared:
+            self._row, self._ids = dict(self._row), array("q", self._ids)
+            self._fps, self._flat = array("I", self._fps), array("f", self._flat)
+            if self._alive is not None:
+                self._alive = self._alive.copy()
+            self._shared, self._owner = False, None
+            return
+        for ref in self._kids:
+            kid = ref()
+            if kid is not None and kid._shared and kid._owner is self:
+                kid._own()
+        self._kids = []
+
+    def _deep_row(self, nid: int) -> int:
+        """The note's row in the deep layer, or -1 (none, or replaced since)."""
+        deep = self._deep
+        if deep is None:
+            return -1
+        r = deep.row(nid)
+        return r if r >= 0 and self._alive[r] else -1
+
     def has(self, nid: int, text: str) -> bool:
-        got = self.by.get(nid)
-        return got is not None and got[0] == fingerprint(text)
+        r = self._row.get(nid)
+        if r is not None:
+            return self._fps[r] == fingerprint(text)
+        r = self._deep_row(nid)
+        return r >= 0 and int(self._deep.fps[r]) == fingerprint(text)
+
+    def vector(self, nid: int) -> array:
+        r, d = self._row.get(nid), self.dim or 0
+        if r is None:
+            dr = self._deep_row(nid)
+            if dr < 0:
+                raise KeyError(nid)
+            return array("f", self._deep.vectors(_np.array([dr]))[0].tobytes())
+        return self._flat[r * d:(r + 1) * d]
+
+    def _kill_deep(self, nid: int) -> bool:
+        r = self._deep_row(nid)
+        if r < 0:
+            return False
+        self._alive[r] = False
+        self._dlive -= 1
+        return True
 
     def put(self, nid: int, text: str, vec: Sequence[float]) -> None:
         v = _unit(vec)
@@ -101,58 +193,356 @@ class Vectors:
             self.dim = len(v)
         elif len(v) != self.dim:
             raise ValueError(f"the embedder gave {len(v)} numbers, earlier vectors have {self.dim}")
-        self.by[nid] = (fingerprint(text), v)
+        self._own()
+        self._kill_deep(nid)  # a newer vector: it moves to the fresh layer
+        fp, r, d = fingerprint(text), self._row.get(nid), self.dim
+        if r is None:
+            self._row[nid] = len(self._ids)
+            self._ids.append(nid)
+            self._fps.append(fp)
+            self._flat.extend(v)
+        else:
+            self._fps[r] = fp
+            self._flat[r * d:(r + 1) * d] = v
+        self._pending.add(nid)
         self.changes += 1
-        self._mat = None
 
     def drop(self, nid: int) -> None:
-        if self.by.pop(nid, None) is not None:
-            self.changes += 1
-            self._mat = None
+        if nid not in self._row:
+            if self._deep is not None and self._deep_row(nid) >= 0:
+                self._own()
+                self._kill_deep(nid)
+                self._pending.add(nid)
+                self.changes += 1
+            return
+        self._own()
+        r, d = self._row.pop(nid), self.dim or 0
+        last = len(self._ids) - 1
+        if r != last:  # the last row moves into the hole
+            moved = self._ids[last]
+            self._ids[r], self._fps[r] = moved, self._fps[last]
+            self._flat[r * d:(r + 1) * d] = self._flat[last * d:(last + 1) * d]
+            self._row[moved] = r
+        del self._ids[last], self._fps[last]
+        del self._flat[last * d:]
+        self._pending.add(nid)
+        self.changes += 1
 
     def search(self, query: Sequence[float], among: set[int] | None = None,
                top: int = TOP) -> dict[int, float]:
         """Cosine similarity of the ``top`` nearest notes (in ``among``)."""
-        if not self.by:
+        if not self._row and not self._dlive:
             return {}
         q = _unit(query)
         if self.dim is not None and len(q) != self.dim:
             raise ValueError(f"the query vector has {len(q)} numbers, notes have {self.dim}")
+        if self._deep is not None:
+            return self._search_deep(q, among, top)
         if _np is not None:
-            if self._mat is None:
-                ids = _np.fromiter(self.by, dtype=_np.int64, count=len(self.by))
-                mat = _np.frombuffer(b"".join(v.tobytes() for _, v in self.by.values()),
-                                     dtype=_np.float32).reshape(len(self.by), -1)
-                self._mat = (ids, mat)
-            ids, mat = self._mat
-            sims = mat @ _np.frombuffer(q.tobytes(), dtype=_np.float32)
-            if among is not None:
-                sims = _np.where(_np.isin(ids, _np.fromiter(among, dtype=_np.int64, count=len(among))),
-                                 sims, -2.0)
-            k = min(top, len(sims))
-            pick = _np.argpartition(-sims, k - 1)[:k]
-            return {int(ids[j]): float(sims[j]) for j in pick if sims[j] > -2.0}
+            return self._search_np(q, among, top)
+        d, flat, row = self.dim or 0, self._flat, self._row
         out = []
-        for nid, (_, v) in self.by.items():
-            if among is None or nid in among:
-                out.append((sum(a * b for a, b in zip(q, v)), nid))
+        for nid in (row if among is None else among):
+            r = row.get(nid)
+            if r is not None:
+                out.append((sum(a * b for a, b in zip(q, flat[r * d:(r + 1) * d])), nid))
         out.sort(reverse=True)
         return {nid: s for s, nid in out[:top]}
 
+    def _search_np(self, q: array, among: set[int] | None, top: int) -> dict[int, float]:
+        np, n = _np, len(self._ids)
+        mat = np.frombuffer(self._flat, dtype=np.float32).reshape(n, -1)  # a view: nothing is copied
+        qv = np.frombuffer(q, dtype=np.float32)
+        ids = np.frombuffer(self._ids, dtype=np.int64)
+        try:
+            if among is not None and len(among) < n // 2:
+                rows = np.fromiter((r for r in map(self._row.get, among) if r is not None), dtype=np.int64)
+                if not len(rows):
+                    return {}
+                # few notes to look at: read just their rows; many: score all, then keep theirs
+                sims = mat[rows] @ qv if len(rows) <= 20_000 else (mat @ qv)[rows]
+                k = min(top, len(rows))
+                pick = np.argpartition(-sims, k - 1)[:k]
+                return {int(ids[rows[j]]): float(sims[j]) for j in pick}
+            sims = mat @ qv
+            want = min(top, n)
+            k = want if among is None else min(n, 2 * want + 16)
+            while True:  # take the best k, and more while too many of them are left out
+                pick = np.argpartition(-sims, k - 1)[:k] if k < n else np.arange(n)
+                out = {}
+                for j in pick[np.argsort(-sims[pick])]:
+                    nid = int(ids[j])
+                    if among is None or nid in among:
+                        out[nid] = float(sims[j])
+                        if len(out) == want:
+                            return out
+                if k >= n:
+                    return out
+                k = min(n, k * 4)
+        finally:
+            del mat, ids  # let go of the block so it can grow again
+
+    def _search_deep(self, q: array, among: set[int] | None, top: int) -> dict[int, float]:
+        """Both layers: the fresh one in full, the deep one by its gist (every
+        note's), then the best few thousand read from disk and scored
+        exactly."""
+        np, deep = _np, self._deep
+        qv = np.frombuffer(q, dtype=np.float32)
+        got = self._search_np(q, among, top) if self._row else {}
+        alive = None if self._dlive == deep.n else self._alive
+        if among is not None and len(among) < deep.n // 2:
+            ids = np.fromiter(among, np.int64, len(among))
+            ids = ids[(ids >= 0) & (ids < len(deep.where))]
+            rows = deep.where[ids]
+            rows = rows[rows >= 0]
+            if alive is not None:
+                rows = rows[alive[rows]]
+            rows.sort()
+            want = max(_deep.RESCORE, 20 * top)
+            if len(rows) > DIRECT * want:  # many: narrow them by their gist first
+                rows = rows[deep.nearest(deep.distances(qv, rows), want, None)]
+            if not len(rows):
+                return got
+            keep = None
+        else:
+            want = max(_deep.RESCORE, 20 * top)
+            if among is not None:  # most notes: take more, as some are left out
+                want = int(want * deep.n / max(1, len(among))) + want // 4
+            rows = deep.nearest(deep.distances(qv), want, alive)
+            keep = among
+        sims = deep.vectors(rows) @ qv
+        order = np.argsort(-sims, kind="stable")
+        ids = deep.ids
+        out = got
+        need, used = top, []
+        for j in order.tolist():
+            nid = int(ids[rows[j]])
+            if keep is not None and nid not in keep:
+                continue
+            out[nid] = float(sims[j])
+            used.append(int(rows[j]))
+            if len(used) >= need:
+                break
+        deep.held(np.array(used, dtype=np.int64))
+        if len(out) > top:
+            out = dict(sorted(out.items(), key=lambda kv: -kv[1])[:top])
+        return out
+
+    def topics_of(self, nids: Iterable[int]) -> list[int]:
+        """The topic of each note (-1 for none): its deep topic, or for a
+        fresh note the topic whose centre is nearest."""
+        deep = self._deep
+        if deep is None:
+            return [-1 for _ in nids]
+        out = []
+        for nid in nids:
+            r = deep.row(nid)
+            if r >= 0 and self._alive[r]:
+                out.append(deep.topic(r))
+            elif nid in self._row:
+                v = _np.frombuffer(self.vector(nid), dtype=_np.float32)
+                out.append(int(_np.argmax(deep.cent @ v)))
+            else:
+                out.append(-1)
+        return out
+
+    # --------------------------------------------------------------- heat
+    def warm_up(self, place: str, now: float, half_life: float, top: int = 4,
+                hint: Sequence[float] | None = None) -> list[int]:
+        """Read ahead the topics a place uses most (and, with a hint vector,
+        the topics nearest it). Returns them."""
+        deep = self._deep
+        if deep is None:
+            return []
+        got = self.heat.get(place, {})
+        ranked = sorted(got, key=lambda t: -_faded(got[t], now, half_life))[:top]
+        if hint is not None:
+            hv = _np.frombuffer(_unit(hint), dtype=_np.float32)
+            near = _np.argsort(-(deep.cent @ hv))[:top].tolist()
+            ranked = near + [t for t in ranked if t not in near]
+        deep.warm(ranked)
+        return ranked
+
+    def heat_up(self, place: str, topics: Iterable[int], now: float, half_life: float,
+                amount: float = 1.0) -> None:
+        """Count a use of some topics in a place; older uses fade."""
+        got = self.heat.setdefault(place, {})
+        for t in set(topics):
+            if t < 0:
+                continue
+            h = got.get(t)
+            got[t] = [(_faded(h, now, half_life) if h else 0.0) + amount, now]
+        if len(got) > 256:  # keep the warmest
+            for t in sorted(got, key=lambda t: _faded(got[t], now, half_life))[:len(got) - 256]:
+                del got[t]
+        self.heat_changed = True
+
+    def hot(self, place: str, now: float, half_life: float, top: int = 8) -> list[tuple[int, float]]:
+        got = self.heat.get(place, {})
+        out = sorted(((t, _faded(h, now, half_life)) for t, h in got.items()), key=lambda x: -x[1])
+        return out[:top]
+
+    def topic_count(self) -> int:
+        return 0 if self._deep is None else self._deep.k
+
     # --------------------------------------------------------------- disk
     def save(self, path: str) -> None:
-        """Write beside the store: a line of JSON, then id, fingerprint and
-        vector for each note. Written to a temporary file first."""
-        head = json.dumps({"model": self.model, "token": self.token, "dim": self.dim or 0,
-                           "count": len(self.by)}).encode() + b"\n"
-        tmp = f"{path}.{os.getpid()}.tmp"
-        with open(tmp, "wb") as f:
-            f.write(_MAGIC + head)
-            for nid, (fp, v) in self.by.items():
-                f.write(struct.pack("<qI", nid, fp))
-                f.write(v.tobytes() if sys.byteorder == "little" else _swapped(v))
-        os.replace(tmp, path)
-        self.changes = 0
+        """Keep the vectors beside the store. Only what changed since the last
+        save is appended; the file is written whole (to a temporary file
+        first) when it is new, belongs to another set, or holds more replaced
+        rows than live ones. A large set is written as a deep layer, and
+        written again (consolidated) once the fresh layer outgrows a share of
+        it."""
+        dim = self.dim or 0
+        if self.heat_changed:
+            self._save_heat(path)
+        live = len(self)
+        if (_np is not None and dim and live >= DEEP_MIN
+                and (self._deep is None or self._file != path
+                     or len(self._row) + (self._deep.n - self._dlive) > DEEP_FRESH * live
+                     or _head_of(path) != (self.model, self.token, dim))):
+            self._consolidate(path)
+            return
+        if (self._file == path and dim and self._dead + len(self._pending) <= self._live_on_disk
+                and _head_of(path) == (self.model, self.token, dim)):
+            put = [nid for nid in self._pending if nid in self._row]
+            gone = [nid for nid in self._pending if nid not in self._row and self._deep_row(nid) < 0]
+            data = b""
+            if put:
+                rows = [self._row[nid] for nid in put]
+                data += _chunk_put(put, [self._fps[r] for r in rows],
+                                   [self._flat[r * dim:(r + 1) * dim] for r in rows], dim)
+            if gone:
+                data += b"D" + struct.pack("<I", len(gone)) + array("q", gone).tobytes()
+            if data:
+                fd = os.open(path, os.O_WRONLY | os.O_APPEND)
+                try:
+                    os.write(fd, data)  # one write: another process appending cannot split it
+                finally:
+                    os.close(fd)
+            self._dead += len(self._pending)
+            self._live_on_disk = live
+        elif self._deep is not None:  # a deep layer, but not this file: write it whole
+            self._consolidate(path)
+            return
+        else:
+            tmp = f"{path}.{os.getpid()}.tmp"
+            with open(tmp, "wb") as f:
+                f.write(_MAGIC2 + json.dumps({"model": self.model, "token": self.token, "dim": dim}).encode() + b"\n")
+                step = 65536
+                for a in range(0, len(self._ids), step):
+                    b = min(a + step, len(self._ids))
+                    f.write(_chunk_put(self._ids[a:b], self._fps[a:b], self._flat[a * dim:b * dim], dim))
+            os.replace(tmp, path)
+            self._dead, self._live_on_disk = 0, len(self._row)
+        self._file, self._pending, self.changes = path, set(), 0
+
+    def _consolidate(self, path: str) -> None:
+        """Write both layers as one new deep layer, sorted into topics, and
+        read it back in place: the fresh layer empties."""
+        np, dim = _np, self.dim or 0
+        self._own()  # copies sharing these rows take their own first
+        deep = self._deep
+        drows = np.flatnonzero(self._alive) if deep is not None else np.zeros(0, np.int64)
+        fids = np.frombuffer(self._ids, dtype=np.int64) if len(self._ids) else np.zeros(0, np.int64)
+        fflat = (np.frombuffer(self._flat, dtype=np.float32).reshape(-1, dim)
+                 if len(self._ids) else np.zeros((0, dim), np.float32))
+        nd = len(drows)
+        ids = np.concatenate([deep.ids[drows] if deep is not None else np.zeros(0, np.int64), fids])
+        fps = np.concatenate([deep.fps[drows].astype(np.uint32) if deep is not None else np.zeros(0, np.uint32),
+                              np.frombuffer(self._fps, dtype=np.uint32) if len(self._fps) else
+                              np.zeros(0, np.uint32)])
+        n = len(ids)
+
+        def rows_of(sel: Any) -> Any:
+            """Vectors of some of the combined rows (deep ones first)."""
+            sel = np.asarray(sel)
+            out = np.empty((len(sel), dim), np.float32)
+            d = sel < nd
+            if d.any():
+                src = drows[sel[d]]
+                o = np.argsort(src, kind="stable")  # read the file in order
+                part = np.empty((len(src), dim), np.float32)
+                part[o] = deep.vectors(src[o])
+                out[d] = part
+            if (~d).any():
+                out[~d] = fflat[sel[~d] - nd]
+            return out
+
+        rng = np.random.default_rng(len(ids))
+        k = _deep.topics_for(n)
+        sample = rows_of(np.sort(rng.choice(n, min(n, max(64 * k, 65536)), replace=False)))
+        start = deep.cent if deep is not None and deep.k == k else None
+        cent = _deep.train(sample, k, start=start, rounds=3 if start is not None else 10)
+        labels = np.empty(n, np.int32)
+        for a in range(0, n, 65536):
+            labels[a:a + 65536] = _deep.assign(cent, rows_of(np.arange(a, min(n, a + 65536))))
+        if deep is not None and self.heat:  # each new topic takes the heat of the old one nearest it
+            near = np.argmax(cent @ deep.cent.T, axis=1)
+            back: dict[int, list[int]] = {}
+            for new, old in enumerate(near.tolist()):
+                back.setdefault(old, []).append(new)
+            for place, got in self.heat.items():
+                moved: dict[int, list[float]] = {}
+                for old, h in got.items():
+                    for new in back.get(old, []):
+                        if new not in moved or moved[new][0] < h[0]:
+                            moved[new] = list(h)
+                self.heat[place] = moved
+            self.heat_changed = True
+        head = {"model": self.model, "token": self.token, "dim": dim}
+        tmp = _deep.write(path, head, cent, labels, ids, fps, rows_of)
+        del sample, fflat, rows_of, drows
+        self._deep, self._alive = None, None  # let go of the old file before it is replaced
+        if deep is not None and not any(k() is not None and k()._deep is deep for k in self._kids):
+            deep.release()
+        del deep
+        try:
+            os.replace(tmp, path)
+        except OSError:
+            os.remove(tmp)
+            raise
+        self._row, self._ids, self._fps, self._flat = {}, array("q"), array("I"), array("f")
+        self._attach(path)
+        self._file, self._pending, self.changes = path, set(), 0
+        self._dead, self._live_on_disk = 0, len(self)
+        if self.heat_changed:
+            self._save_heat(path)
+
+    def _attach(self, path: str) -> bool:
+        """Read a deep file in place (its appended changes are read by load)."""
+        with open(path, "rb") as f:
+            mm = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
+        got = _deep.head_of(mm)
+        if got is None:
+            mm.close()
+            return False
+        head, _end = got
+        self._deep = _deep.Deep(mm, head)
+        self._alive = _np.ones(self._deep.n, dtype=bool)
+        self._dlive = self._deep.n
+        return True
+
+    def _save_heat(self, path: str) -> None:
+        tmp = f"{path}.heat.{os.getpid()}.tmp"
+        try:
+            with open(tmp, "w") as f:
+                json.dump({"token": self.token, "heat": {p: {str(t): h for t, h in got.items()}
+                                                          for p, got in self.heat.items()}}, f)
+            os.replace(tmp, path + ".heat")
+            self.heat_changed = False
+        except OSError:
+            pass
+
+    def _load_heat(self, path: str) -> None:
+        try:
+            with open(path + ".heat") as f:
+                got = json.load(f)
+        except (OSError, ValueError):
+            return
+        if got.get("token") != self.token:
+            return
+        self.heat = {p: {int(t): list(h) for t, h in d.items()} for p, d in got.get("heat", {}).items()}
 
     @classmethod
     def load(cls, path: str, model: str, token: str | None) -> "Vectors | None":
@@ -160,31 +550,247 @@ class Vectors:
         another model or another store."""
         try:
             with open(path, "rb") as f:
-                if f.read(len(_MAGIC)) != _MAGIC:
-                    return None
-                head = json.loads(f.readline())
-                if head.get("model") != model or head.get("token") != token:
-                    return None
-                out = cls(model, token)
-                dim = int(head["dim"]) or None
-                out.dim = dim
-                size = 4 * (dim or 0)
-                for _ in range(int(head["count"])):
-                    nid, fp = struct.unpack("<qI", f.read(12))
-                    v = array("f")
-                    v.frombytes(f.read(size))
-                    if sys.byteorder != "little":
-                        v.byteswap()
-                    out.by[nid] = (fp, v)
-                return out
-        except (OSError, ValueError, KeyError, struct.error):
+                data = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)  # read in place, not into memory
+        except (OSError, ValueError):  # missing, or empty
+            return None
+        try:
+            if data[:len(_MAGIC)] == _MAGIC:
+                return cls._load_v1(data, model, token)
+            if data[:len(_deep.MAGIC)] == _deep.MAGIC:
+                return cls._load_v3(data, path, model, token)
+            if data[:len(_MAGIC2)] != _MAGIC2:
+                return None
+            at = data.find(b"\n", len(_MAGIC2)) + 1
+            if not at:
+                return None
+            head = json.loads(data[len(_MAGIC2):at])
+            if head.get("model") != model or head.get("token") != token:
+                return None
+            out = cls(model, token)
+            dim = int(head["dim"]) or None
+            out.dim = dim
+            out._read(memoryview(data), at, dim or 0)
+            out._file, out._live_on_disk = path, len(out._row)
+            out._load_heat(path)
+            return out
+        except (ValueError, KeyError, struct.error):
             return None
 
+    @classmethod
+    def _load_v3(cls, data: mmap.mmap, path: str, model: str, token: str | None) -> "Vectors | None":
+        head, end = _deep.head_of(data)
+        if head.get("model") != model or head.get("token") != token:
+            return None
+        out = cls(model, token)
+        dim = int(head["dim"]) or None
+        out.dim = dim
+        if _np is None:  # no numpy: every vector in memory, as before
+            out._fresh_from_deep(data, head)
+        else:
+            out._deep = _deep.Deep(data, head)
+            out._alive = _np.ones(out._deep.n, dtype=bool)
+            out._dlive = out._deep.n
+        if end < len(data):
+            out._read(memoryview(data), end, dim or 0, deep=True)
+        out._file, out._live_on_disk = path, len(out)
+        out._dead = 0 if out._deep is None else out._deep.n - out._dlive
+        out._load_heat(path)
+        return out
 
-def _swapped(v: array) -> bytes:
-    w = array("f", v)
-    w.byteswap()
-    return w.tobytes()
+    def _fresh_from_deep(self, data: Any, head: dict) -> None:
+        """A deep file read whole into the fresh layer (no numpy)."""
+        n, dim, off = head["n"], head["dim"], head["at"]
+        ids, fps = array("q"), array("I")
+        ids.frombytes(data[off["ids"]:off["ids"] + 8 * n])
+        fps.frombytes(data[off["fps"]:off["fps"] + 4 * n])
+        if sys.byteorder != "little":
+            ids.byteswap()
+            fps.byteswap()
+        self._take(ids, fps, memoryview(data)[off["half"]:off["half"] + 2 * n * dim], None, dim)
+
+    def _read(self, data: memoryview, at: int, dim: int, deep: bool = False) -> None:
+        """Read the chunks after the header. A chunk cut short at the end (a
+        save that stopped part way) is left out. With ``deep``, they follow a
+        deep layer: a note they put or drop is no longer the deep one."""
+        chunks = []  # (ids, fps, vector bytes) as read
+        last: dict[int, tuple[int, int]] | None = {} if deep else None  # note id -> (chunk, place), once a later chunk overrides
+        touched: set[int] = set()
+        rows = 0
+        while at < len(data):
+            kind = bytes(data[at:at + 1])
+            if at + 5 > len(data):
+                break
+            (count,) = struct.unpack_from("<I", data, at + 1)
+            at += 5
+            if kind == b"P":
+                size = count * (12 + 2 * dim)
+                if at + size > len(data):
+                    break
+                ids, fps = array("q"), array("I")
+                ids.frombytes(data[at:at + 8 * count])
+                fps.frombytes(data[at + 8 * count:at + 12 * count])
+                if sys.byteorder != "little":
+                    ids.byteswap()
+                    fps.byteswap()
+                vecs = data[at + 12 * count:at + size]
+                at += size
+                if last is None and rows and any(i in self._row for i in ids):
+                    last = {nid: (c, k) for c, (cids, _, _) in enumerate(chunks) for k, nid in enumerate(cids)}
+                if deep:
+                    touched.update(ids)
+                if last is not None:
+                    for k, nid in enumerate(ids):
+                        last[nid] = (len(chunks), k)
+                else:
+                    for k, nid in enumerate(ids):
+                        self._row[nid] = rows + k
+                rows += count
+                chunks.append((ids, fps, vecs))
+            elif kind == b"D":
+                if at + 8 * count > len(data):
+                    break
+                gone = array("q")
+                gone.frombytes(data[at:at + 8 * count])
+                if sys.byteorder != "little":
+                    gone.byteswap()
+                at += 8 * count
+                if last is None:
+                    last = {nid: (c, k) for c, (cids, _, _) in enumerate(chunks) for k, nid in enumerate(cids)}
+                for nid in gone:
+                    last.pop(nid, None)
+                if deep:
+                    touched.update(gone)
+            else:
+                raise ValueError("damaged vector file")
+        self._row = {}
+        for nid in touched:
+            self._kill_deep(nid)
+        if last is None:  # nothing replaced or dropped: every row, in order
+            for c, (ids, fps, vecs) in enumerate(chunks):
+                self._take(ids, fps, vecs, None, dim)
+            return
+        picks: dict[int, list[int]] = {}
+        for nid, (c, k) in last.items():
+            picks.setdefault(c, []).append(k)
+        for c, ks in sorted(picks.items()):
+            ks.sort()
+            ids, fps, vecs = chunks[c]
+            self._take(ids, fps, vecs, ks, dim)
+
+    def _take(self, ids: array, fps: array, vecs: memoryview, ks: list[int] | None, dim: int) -> None:
+        """Add rows of one chunk: all of them, or the places ``ks``."""
+        base = len(self._ids)
+        if ks is None:
+            ks_ids, ks_fps = ids, fps
+        else:
+            ks_ids, ks_fps = array("q", (ids[k] for k in ks)), array("I", (fps[k] for k in ks))
+        self._ids.extend(ks_ids)
+        self._fps.extend(ks_fps)
+        for k, nid in enumerate(ks_ids):
+            self._row[nid] = base + k
+        if _np is not None:
+            half = _np.frombuffer(vecs, dtype="<f2").reshape(-1, dim) if dim else None
+            if half is None:
+                return
+            pick = None if ks is None else _np.asarray(ks, dtype=_np.int64)
+            step = 65536
+            n = len(half) if pick is None else len(pick)
+            for a in range(0, n, step):  # a piece at a time, to keep the peak low
+                part = half[a:a + step] if pick is None else half[pick[a:a + step]]
+                self._flat.frombytes(part.astype(_np.float32).tobytes())
+            del half
+            return
+        unpack = struct.Struct(f"<{dim}e").unpack_from
+        for k in (range(len(ids)) if ks is None else ks):
+            self._flat.extend(unpack(vecs, 2 * dim * k))
+
+    @classmethod
+    def _load_v1(cls, data: bytes, model: str, token: str | None) -> "Vectors | None":
+        """The first file layout: a header line, then id, fingerprint and
+        32-bit floats for each note. Saved again in the new layout next time."""
+        at = data.find(b"\n", len(_MAGIC)) + 1
+        head = json.loads(data[len(_MAGIC):at])
+        if head.get("model") != model or head.get("token") != token:
+            return None
+        out = cls(model, token)
+        dim = int(head["dim"]) or None
+        out.dim = dim
+        size = 4 * (dim or 0)
+        for _ in range(int(head["count"])):
+            nid, fp = struct.unpack_from("<qI", data, at)
+            v = array("f")
+            v.frombytes(data[at + 12:at + 12 + size])
+            if len(v) * 4 != size:
+                raise ValueError("cut short")
+            if sys.byteorder != "little":
+                v.byteswap()
+            at += 12 + size
+            out._row[nid] = len(out._ids)
+            out._ids.append(nid)
+            out._fps.append(fp)
+            out._flat.extend(v)
+        return out
+
+
+def _head_of(path: str) -> tuple | None:
+    """(model, token, dim) of a vector file in the current layout, or None."""
+    try:
+        with open(path, "rb") as f:
+            magic = f.read(len(_MAGIC2))
+            if magic not in (_MAGIC2, _deep.MAGIC):
+                return None
+            head = json.loads(f.readline())
+        return head.get("model"), head.get("token"), int(head.get("dim") or 0)
+    except (OSError, ValueError):
+        return None
+
+
+def _faded(h: list[float] | None, now: float, half_life: float) -> float:
+    """A topic's heat now: halved every ``half_life`` seconds since its last use."""
+    if not h:
+        return 0.0
+    return h[0] * 0.5 ** (max(0.0, now - h[1]) / half_life)
+
+
+class _Have:
+    """The notes with a vector, in both layers, read as a set of ids."""
+
+    __slots__ = ("v",)
+
+    def __init__(self, v: Vectors) -> None:
+        self.v = v
+
+    def __contains__(self, nid: Any) -> bool:
+        return nid in self.v._row or (isinstance(nid, int) and self.v._deep_row(nid) >= 0)
+
+    def __len__(self) -> int:
+        return len(self.v)
+
+    def __iter__(self):
+        v = self.v
+        yield from list(v._row)
+        if v._deep is not None:
+            yield from v._deep.ids[_np.flatnonzero(v._alive)].tolist()
+
+
+def _chunk_put(ids: Iterable[int], fps: Iterable[int], vecs: Any, dim: int) -> bytes:
+    """A chunk of rows as saved: P, the count, the ids, the fingerprints, then
+    the numbers as little-endian 16-bit floats."""
+    ids, fps = array("q", ids), array("I", fps)
+    if sys.byteorder != "little":
+        ids.byteswap()
+        fps.byteswap()
+    if isinstance(vecs, list):  # rows picked one by one
+        flat = array("f")
+        for v in vecs:
+            flat.extend(v)
+    else:
+        flat = vecs
+    if _np is not None:
+        half = _np.frombuffer(flat, dtype=_np.float32).astype("<f2").tobytes()
+    else:
+        half = struct.pack(f"<{len(flat)}e", *flat)
+    return b"P" + struct.pack("<I", len(ids)) + ids.tobytes() + fps.tobytes() + half
 
 
 def embed_many(embed: Callable, texts: list[str]) -> list[Sequence[float]]:

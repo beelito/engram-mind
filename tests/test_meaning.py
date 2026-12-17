@@ -1,6 +1,8 @@
 """Meaning search: vectors kept beside the store, mixed with word matches."""
 
 import json
+import math
+import os
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
@@ -180,7 +182,7 @@ def test_vector_file_round_trip_and_wrong_sizes(tmp_path):
     v.save(str(tmp_path / "x.vectors"))
     w = Vectors.load(str(tmp_path / "x.vectors"), "t", "abc")
     assert w is not None and w.has(7, "seven") and not w.has(7, "eight")
-    assert abs(w.search([3, 4])[7] - 1.0) < 1e-6
+    assert abs(w.search([3, 4])[7] - 1.0) < 1e-3  # kept on disk as 16-bit floats
     assert Vectors.load(str(tmp_path / "x.vectors"), "t", "other") is None
     assert Vectors.load(str(tmp_path / "missing"), "t", "abc") is None
     with pytest.raises(ValueError):
@@ -283,3 +285,96 @@ def test_a_long_catch_up_that_stops_keeps_what_it_did(tmp_path, monkeypatch):
     with Mind(p, embed=again) as m:
         assert m.embed_notes() == 1
     assert again.calls == 1
+
+
+def test_vector_saves_append_and_replay(tmp_path):
+    path = str(tmp_path / "x.vectors")
+    v = Vectors("t", token="abc")
+    for i in range(1, 51):
+        v.put(i, f"note {i}", [i, 1, 0])
+    v.save(path)
+    first = os.path.getsize(path)
+    v.put(51, "new", [0, 0, 1])
+    v.put(3, "note 3 changed", [0, 1, 0])
+    v.drop(10)
+    v.save(path)
+    assert os.path.getsize(path) - first < 200  # only the change was written
+    for w in (Vectors.load(path, "t", "abc"), v):
+        assert w is not None and len(w) == 50 and 10 not in w.by
+        assert w.has(51, "new") and w.has(3, "note 3 changed") and w.has(50, "note 50")
+        assert next(iter(w.search([0, 1, 0], top=1))) == 3
+        assert abs(w.search([0, 0, 1], top=1)[51] - 1.0) < 1e-3
+    # once replaced rows outnumber live ones, the file is written whole again
+    for i in range(1, 52):
+        v.drop(i)
+    v.put(99, "last", [1, 0, 0])
+    v.save(path)
+    w = Vectors.load(path, "t", "abc")
+    assert list(w.by) == [99] and os.path.getsize(path) < first / 10
+
+
+def test_vector_file_cut_short_keeps_what_was_whole(tmp_path):
+    path = str(tmp_path / "x.vectors")
+    v = Vectors("t", token="abc")
+    v.put(1, "a", [1, 0])
+    v.save(path)
+    v.put(2, "b", [0, 1])
+    v.save(path)
+    with open(path, "r+b") as f:
+        f.truncate(os.path.getsize(path) - 3)
+    w = Vectors.load(path, "t", "abc")
+    assert w is not None and list(w.by) == [1]
+
+
+def test_old_vector_files_are_still_read(tmp_path):
+    import struct
+    path = tmp_path / "old.vectors"
+    head = b'{"model": "t", "token": "abc", "dim": 2, "count": 1}\n'
+    body = struct.pack("<qI", 5, meaning.fingerprint("five")) + struct.pack("<2f", 0.6, 0.8)
+    path.write_bytes(b"ENGRAM-VECTORS 1\n" + head + body)
+    w = Vectors.load(str(path), "t", "abc")
+    assert w is not None and w.has(5, "five") and abs(w.search([0.6, 0.8])[5] - 1.0) < 1e-6
+
+
+def test_vector_copies_share_rows_until_one_changes():
+    v = Vectors("t")
+    for i in range(1, 6):
+        v.put(i, str(i), [i, 1])
+    c = v.copy()
+    assert c._flat is v._flat
+    v.put(6, "6", [0, 1])  # the parent changes: the copy keeps what it had
+    v.drop(1)
+    assert len(c) == 5 and 1 in c.by and 6 not in c.by and len(v) == 5
+    d = c.copy()
+    c.drop(2)
+    assert 2 in d.by and 2 not in c.by and 2 in v.by
+
+
+def test_meaning_search_among_few_and_many():
+    v = Vectors("t")
+    for i in range(1, 201):
+        v.put(i, str(i), [math.cos(i / 100), math.sin(i / 100)])
+    q = [1.0, 0.0]
+    every = v.search(q, top=5)
+    assert list(every) == [1, 2, 3, 4, 5]
+    assert set(v.search(q, among=set(range(1, 201)) - {1, 2}, top=3)) == {3, 4, 5}
+    assert set(v.search(q, among={150, 199, 7}, top=2)) == {7, 150}
+    assert v.search(q, among={999}) == {}
+
+
+def test_changes_made_without_vectors_are_caught_on_open(tmp_path):
+    p = tmp_path / "m.engram"
+    with Mind(p, embed=Toy()) as m:
+        ids = fill(m)
+        m.recall("huge", reinforce=False)
+    with Mind(p) as m:  # no model here: the vectors are not touched
+        m.update(ids["noise2"], text="the lettering preview is big now")
+        m.remember("thread palette ideas")
+        m.forget(ids["save"])
+    again = Toy()
+    with Mind(p, embed=again) as m:
+        m.recall("huge", reinforce=False)
+        assert again.calls == 2 and ids["save"] not in m._mvec.by
+        m.remember("one more about colour")
+        m.recall("huge", reinforce=False)
+        assert again.calls == 3

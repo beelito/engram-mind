@@ -30,6 +30,11 @@ read. The first change copies the codes into memory.
 from __future__ import annotations
 
 import math
+import zlib
+try:
+    import numpy as _np
+except ImportError:  # optional: many values are then looked up one by one
+    _np = None
 from array import array
 from bisect import bisect_left, bisect_right
 from typing import Any, Callable, Iterable
@@ -84,6 +89,8 @@ def build_lookup(values: list, free: Iterable[int] = ()) -> dict:
     -0.0 keeps its own key) and None (free codes hold None).
     """
     free = set(free)
+    if type(values) is not list:  # a paged column read from a file
+        values = list(values)
     lookup = dict(zip(values, range(len(values))))
     for probe in (0, None):
         if probe not in lookup:
@@ -120,8 +127,35 @@ def build_lookup(values: list, free: Iterable[int] = ()) -> dict:
     return lookup
 
 
+_ALL = object()  # _probe's answer when only the whole dictionary can tell
+
+
+def stable_hash(value: Any) -> int | None:
+    """A 32-bit hash of a stored value that is the same in every process
+    (Python's own hash of a text is not), equal for values a dictionary
+    treats as equal (1, 1.0 and True), for the saved dictionary index. None
+    for a value of a kind it does not cover."""
+    t = type(value)
+    if t is str:
+        return zlib.crc32(value.encode("utf-8", "surrogatepass"))
+    if value is None:
+        return zlib.crc32(b"\x00")
+    if t is bool or t is int:
+        return zlib.crc32(b"\x01" + str(int(value)).encode())
+    if t is float:
+        if value != value or value in (math.inf, -math.inf):
+            return None
+        if value == 0.0 and math.copysign(1.0, value) < 0:
+            return zlib.crc32(b"\x02")
+        if value.is_integer():
+            return zlib.crc32(b"\x01" + str(int(value)).encode())
+        return zlib.crc32(b"\x03" + repr(value).encode())
+    return None
+
+
 class Column:
-    __slots__ = ("codes", "values", "lookup", "first", "bits", "free", "order", "_load")
+    __slots__ = ("codes", "values", "lookup", "first", "bits", "free", "order", "_load",
+                 "_extra", "_hidx")
 
     def __init__(self, postings: bool) -> None:
         self.codes = array("I")
@@ -132,6 +166,12 @@ class Column:
         self.free: list[int] = []  # codes no live row uses, ready for reuse
         self.order: _Order | None = None  # range order, see Store.sorted
         self._load: Callable | None = None
+        # A column opened from a file can take new values before its
+        # dictionary (lookup) is built: _hidx finds a value among the saved
+        # ones by a saved table of their hashes, _extra holds the values
+        # added since. Both go once the dictionary is built.
+        self._extra: dict | None = None
+        self._hidx: Callable | None = None
 
     def __getattr__(self, name: str) -> Any:
         """A column opened from a file loads its values and row sets lazily."""
@@ -141,9 +181,97 @@ class Column:
         load(self, name)
         return object.__getattribute__(self, name)
 
+    def _built(self) -> dict | None:
+        """The dictionary, or None while values are still found by the saved
+        hash table instead (a column read from a file that has one)."""
+        if self._extra is not None:
+            return None
+        return self.lookup
+
+    def _probe(self, value: Any, k: Any) -> Any:
+        """A value's code, found without the dictionary: among the values
+        added since opening, then by hash among the saved ones (each match
+        checked against the value itself). None if it is not there; _ALL if
+        only the dictionary can tell."""
+        extra, hidx = self._extra, self._hidx
+        if extra is None or hidx is None:
+            return _ALL
+        code = extra.get(k)
+        if code is not None:
+            return code
+        h = stable_hash(value)
+        if h is None:
+            return _ALL
+        hashes, codes = hidx()
+        values = self.values
+        i = bisect_left(hashes, h)
+        while i < len(hashes) and hashes[i] == h:
+            c = codes[i]
+            v = values[c]
+            if v is None:
+                if value is None and c not in self.free:
+                    return c
+            elif key(v) == k:
+                return c
+            i += 1
+        return None
+
+    def code_of(self, value: Any) -> int | None:
+        """A stored value's code, or None if the column does not hold it."""
+        k = key(value)
+        lookup = self._built()
+        if lookup is None:
+            code = self._probe(value, k)
+            if code is not _ALL:
+                return code
+            lookup = self.lookup
+        return lookup.get(k)
+
+    def codes_for(self, vals: list) -> list[int]:
+        """code_for() of each value in turn. Values found by the saved hash
+        table are looked up there all at once, so a value it does not hold
+        (a new note's text) costs no search of its own."""
+        extra, hidx = self._extra, self._hidx
+        if extra is None or hidx is None or _np is None or len(vals) < 64:
+            return [self.code_for(v) for v in vals]
+        hashes = [stable_hash(v) for v in vals]
+        if None in hashes:
+            return [self.code_for(v) for v in vals]
+        table = _np.frombuffer(hidx()[0], dtype=_np.uint32)
+        h = _np.array(hashes, dtype=_np.uint32)
+        at = _np.minimum(table.searchsorted(h), max(len(table) - 1, 0))
+        maybe = (table[at] == h).tolist() if len(table) else [False] * len(vals)
+        out = []
+        free, values, first = self.free, self.values, self.first
+        for v, saved in zip(vals, maybe):
+            if saved:
+                out.append(self.code_for(v))
+                continue
+            k = key(v)
+            code = extra.get(k)
+            if code is None:
+                if free:
+                    code = free.pop()
+                    values[code] = v
+                else:
+                    code = len(values)
+                    values.append(v)
+                    if first is not None:
+                        first.append(-1)
+                extra[k] = code
+            out.append(code)
+        return out
+
     def code_for(self, value: Any) -> int:
         k = key(value)
-        code = self.lookup.get(k)
+        lookup = self._built()
+        if lookup is not None:
+            code = lookup.get(k)
+        else:
+            code = self._probe(value, k)
+            if code is _ALL:
+                lookup = self.lookup  # builds it
+                code = lookup.get(k)
         if code is None:
             if self.free:
                 code = self.free.pop()
@@ -153,13 +281,22 @@ class Column:
                 self.values.append(value)
                 if self.first is not None:
                     self.first.append(-1)
-            self.lookup[k] = code
+            if lookup is not None:
+                lookup[k] = code
+            else:
+                self._extra[k] = code
         return code
 
     def _release(self, code: int) -> None:
         """No live row holds this value any more: drop it from the dictionary.
         (Only with postings, which know when a value's last row goes.)"""
-        del self.lookup[key(self.values[code])]
+        lookup = self._built()
+        if lookup is None and self._extra is None:
+            lookup = self.lookup  # builds it
+        if lookup is not None:
+            del lookup[key(self.values[code])]
+        else:
+            self._extra.pop(key(self.values[code]), None)
         self.values[code] = None
         self.free.append(code)
 
@@ -275,7 +412,8 @@ class Store:
         row = len(self.eids)
         self.eids.append(eid)
         for col, value in zip(self.cols, values):
-            code = col.lookup.get(value if type(value) is not float else key(value))
+            lookup = col._built()
+            code = None if lookup is None else lookup.get(value if type(value) is not float else key(value))
             if code is None:
                 code = col.code_for(value)
             col.codes.append(code)
@@ -290,6 +428,43 @@ class Store:
         self.live += 1
         self.version += 1
         return row
+
+    def add_many(self, items: list) -> None:
+        """add() for many (record id, values) at once, a column at a time:
+        the same codes, rows and row sets, with less work for each row."""
+        if not items:
+            return
+        if self.frozen:
+            self.thaw()
+        start = len(self.eids)
+        self.eids.extend([e for e, _ in items])
+        for pos, col in enumerate(self.cols):
+            vals = [v[pos] for _, v in items]
+            lookup = col._built()
+            code_for = col.code_for
+            if lookup is not None:
+                get = lookup.get
+                codes = []
+                for v in vals:
+                    c = get(v if type(v) is not float else key(v))
+                    codes.append(code_for(v) if c is None else c)
+            else:
+                codes = col.codes_for(vals)
+            col.codes.extend(codes)
+            for row in range(start, start + len(codes)):
+                if col.order is None:
+                    break
+                _touch(col, row, -1)
+            first = col.first
+            if first is not None:
+                add_row = col.add_row
+                for row, code in enumerate(codes, start):
+                    if first[code] == -1:
+                        first[code] = row
+                    else:
+                        add_row(code, row)
+        self.live += len(items)
+        self.version += len(items)
 
     def kill(self, row: int) -> None:
         if self.frozen:
@@ -328,7 +503,7 @@ class Store:
         return Bitmap(r for r, e in enumerate(self.eids) if e)
 
     def code(self, pos: int, value: Any) -> int | None:
-        return self.cols[pos].lookup.get(key(value))
+        return self.cols[pos].code_of(value)
 
     def count(self, pos: int, value: Any) -> int:
         code = self.code(pos, value)
@@ -337,7 +512,7 @@ class Store:
     def bitmap(self, pos: int, value: Any) -> Bitmap:
         """Live rows whose field ``pos`` holds this stored value."""
         col = self.cols[pos]
-        code = col.lookup.get(key(value))
+        code = col.code_of(value)
         if code is None:
             return Bitmap()
         if col.first is not None:
@@ -348,7 +523,7 @@ class Store:
     def eids_with(self, pos: int, value: Any) -> Iterable[int]:
         """Ids of the live records whose field ``pos`` holds this stored value."""
         col = self.cols[pos]
-        code = col.lookup.get(key(value))
+        code = col.code_of(value)
         if code is None:
             return ()
         eids = self.eids
@@ -363,7 +538,7 @@ class Store:
             return [r for r, e in enumerate(eids) if e]
         codes = []
         for col, value in zip(self.cols, values):
-            code = col.lookup.get(key(value))
+            code = col.code_of(value)
             if code is None:  # a value never seen here: nothing can match
                 return []
             codes.append(code)

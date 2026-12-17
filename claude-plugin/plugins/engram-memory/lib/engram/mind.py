@@ -35,6 +35,10 @@ from ._words import _WORD as _WORDRE, STOP as _STOP, Words as _Words, note_terms
 from .cortex import Cortex
 from .meaning import BATCH as _EMBED_BATCH, Vectors as _Vectors, embed_many as _embed_many, \
     embed_query as _embed_query, name_of as _name_of
+from . import meaning as _meaning_mod
+
+_HALF_POW = (_meaning_mod._np.frompyfunc(math.pow, 2, 1)
+             if _meaning_mod._np is not None else None)  # pow over numpy arrays, one C call each
 from .query import one_of
 
 try:  # file locks, where the system has them
@@ -242,6 +246,62 @@ def _start_of(value: Any) -> float:
 
 
 # ------------------------------------------------------------------ mind
+class _Span:
+    """The notes first written in a span of time: a slice of every note in
+    the order written. Made into a set, or a numpy mask, only when used."""
+
+    __slots__ = ("_mind", "_order", "_lo", "_hi", "_set")
+
+    def __init__(self, mind: "Mind", order: list[int], lo: int, hi: int) -> None:
+        self._mind, self._order, self._lo, self._hi = mind, order, lo, max(lo, hi)
+        self._set: set[int] | None = None
+
+    def __len__(self) -> int:
+        return self._hi - self._lo
+
+    def set(self) -> set[int]:
+        if self._set is None:
+            got = self._order[self._lo:self._hi]
+            self._set = set(got.tolist() if hasattr(got, "tolist") else got)
+        return self._set
+
+    def mask(self, size: int):
+        np = _meaning_mod._np
+        got = self._mind._written_np()[self._lo:self._hi]
+        out = np.zeros(size, dtype=bool)
+        out[got[got < size]] = True
+        return out
+
+
+class _Ids:
+    """A set of note ids held as a numpy mask by id: what a search reads
+    from a set (its size, whether it holds an id, its ids in order), without
+    a Python object for each id."""
+
+    __slots__ = ("mask", "_n", "_list")
+
+    def __init__(self, mask) -> None:
+        self.mask = mask
+        self._n: int | None = None
+        self._list: list[int] | None = None
+
+    def __len__(self) -> int:
+        if self._n is None:
+            self._n = int(self.mask.sum())
+        return self._n
+
+    def __bool__(self) -> bool:
+        return len(self) > 0
+
+    def __contains__(self, nid: object) -> bool:
+        return type(nid) is int and 0 <= nid < len(self.mask) and bool(self.mask[nid])
+
+    def __iter__(self):
+        if self._list is None:
+            self._list = _meaning_mod._np.flatnonzero(self.mask).tolist()
+        return iter(self._list)
+
+
 class Mind:
     """Long-term memory for AI sessions.
 
@@ -265,6 +325,10 @@ class Mind:
             ``embed`` (seconds on a CPU), and much better at picking the
             message that answers the question.
         rerank_top: how many of the best notes the reranker reads.
+        place: where the memory is being used (a project or repository's
+            name). With ``embed`` and a large memory, each place learns which
+            topics it uses most, and they are read from disk ahead of time
+            when the memory opens there. See :meth:`focus`.
         clock: a function returning the time in seconds (for tests).
     """
 
@@ -272,9 +336,10 @@ class Mind:
                  embed: Callable[[str], Sequence[float]] | None = None,
                  meaning_weight: float = 0.5,
                  rerank: Callable[[str, list[str]], Sequence[float]] | None = None,
-                 rerank_top: int = 30,
+                 rerank_top: int = 30, place: str | None = None,
                  clock: Callable[[], float] = time.time, _cortex: Cortex | None = None) -> None:
         self.path = None if path is None else os.fspath(path)
+        self.place = place
         self.half_life = half_life
         self.embed = embed
         if not 0.0 <= meaning_weight <= 1.0:
@@ -291,12 +356,14 @@ class Mind:
         self._stale = True  # the word index may lag the notes: patch it before use
         self._idlist: list[int] | None = None  # every note's id, until the next write
         self._live: tuple[list[int], set[int]] | None = None
+        self._lmask: tuple | None = None  # (the live set, it as a numpy mask by id), for the word index
+        self._when_np: tuple | None = None  # _written's ids as a numpy array
         self._when: tuple | None = None  # (ids, times, ids) sorted by when written
         self._then: tuple | None = None  # what each note said when, until the next write
         self._texts: dict[str, int] | None = None  # each text, normalized, to the note that holds it
         self._batching = False  # inside batch(): one lock and one save for the whole block
         self._mvec: _Vectors | None = None  # meaning vectors, with embed
-        self._msynced: list[int] | None = None  # the id list the vectors were last brought up to date with
+        self._mcx: Cortex | None = None  # the store whose change log the vectors follow
         self._membedded = 0  # notes embedded by the last catch-up
         self._ep: _Episode | None = None  # inside episode(): the notes used lately
         self._forked: float | None = None  # for a branch: when it was made
@@ -353,15 +420,21 @@ class Mind:
             finally:
                 _unlock(lock)
 
-    def _save(self, compact: bool = False) -> None:
+    def _save(self, compact: bool = False, since: int | None = None) -> None:
         """Append what changed; rewrite the file whole once the appended part
         outgrows what it was when opened or last rewritten (forgotten notes
-        and old saves are then dropped from it)."""
+        and old saves are then dropped from it). After a big import (big) the
+        file is rewritten once the appended part is half that, so the fold
+        happens inside the import, where a wait is expected, and not in the
+        first ordinary write after it. since is where the file ended when the
+        batch began; a batch that added more than COMPACT_AT is big."""
+        self._cx.save(self.path, compact=compact)
         disk = self._cx._disk
         if not compact and disk is not None and disk.ident is not None:
             grown = disk.end - disk.base
-            compact = grown > COMPACT_AT and grown > disk.base
-        self._cx.save(self.path, compact=compact)
+            big = since is not None and 0 < since and disk.end - since > COMPACT_AT
+            if grown > COMPACT_AT and grown * (2 if big else 1) > disk.base:
+                self._cx.save(self.path, compact=True)
         self._seen = self._stat()
 
     @contextlib.contextmanager
@@ -391,13 +464,20 @@ class Mind:
             _lock(lock)
             try:
                 self._fresh()
+                disk = self._cx._disk
+                start = disk.end if disk is not None else 0
                 self._batching = True
                 try:
                     yield self
                 finally:
                     self._batching = False
-                    self._save()
-                    if self._ids() and self._words().changes:
+                    self._save(since=start)
+                    idx = self._words() if self._ids() else None
+                    # the index is written whole, so a big memory imported in
+                    # many batches saves it once its changes are a fair share
+                    # of it (close() saves the rest; a crash costs a catch-up)
+                    if idx is not None and idx.changes and (
+                            idx.changes * 8 >= len(idx.lens) or len(idx.lens) < WORDS_SAVE_ALWAYS):
                         self._save_words()
             finally:
                 _unlock(lock)
@@ -431,7 +511,7 @@ class Mind:
     def close(self) -> None:
         if self._index is not None and self._index.changes:
             self._save_words()
-        if self._mvec is not None and self._mvec.changes:
+        if self._mvec is not None and (self._mvec.changes or self._mvec.heat_changed):
             self._save_vectors()
         if self._cx is not None:
             self._cx.close()
@@ -454,25 +534,33 @@ class Mind:
 
     def _meaning(self, progress: Callable[[int, int], Any] | None = None) -> _Vectors:
         """The meaning vectors, read from beside the file and brought up to
-        date: new and changed notes are embedded, forgotten ones dropped."""
-        token, model = self._cx._token, _name_of(self.embed)
+        date: new and changed notes are embedded, forgotten ones dropped.
+
+        After the first catch-up only the notes written since are looked at:
+        the store keeps a list of the records each write touched."""
+        cx = self._cx
+        token, model = cx._token, _name_of(self.embed)
         vec = self._mvec
+        full = self._mcx is not cx or cx._changed is None
         if vec is None or vec.token != token or vec.model != model:
             got = _Vectors.load(self.path + ".vectors", model, token) if self.path else None
             vec = self._mvec = got or _Vectors(model, token)
-            self._msynced = None
-        ids = self._ids()
-        if self._msynced is ids:  # no write since the last catch-up
-            self._membedded = 0
-            return vec
-        live = set(ids)
-        for nid in [i for i in vec.by if i not in live]:
-            vec.drop(nid)
-        todo = []
-        for nid in ids:
-            text = self._val(nid).text
-            if not vec.has(nid, text):
-                todo.append((nid, text))
+            full = True
+            if got is not None and self.place:  # read this place's usual topics ahead
+                vec.warm_up(self.place, self.clock(), HEAT_HALF_LIFE)
+        if full:
+            cx._changed, self._mcx = [], cx
+            todo = self._meaning_all(vec)
+        else:
+            log, cx._changed = cx._changed, []
+            todo = []
+            for nid in sorted(set(log)):
+                if self._is_note(nid):
+                    text = self._val(nid).text
+                    if not vec.has(nid, text):
+                        todo.append((nid, text))
+                else:
+                    vec.drop(nid)
         for a in range(0, len(todo), _EMBED_BATCH):
             part = todo[a:a + _EMBED_BATCH]
             for (nid, text), v in zip(part, _embed_many(self.embed, [t for _, t in part])):
@@ -481,10 +569,33 @@ class Mind:
                 self._save_vectors()
             if progress is not None:
                 progress(min(a + _EMBED_BATCH, len(todo)), len(todo))
-        self._msynced, self._membedded = ids, len(todo)
+        self._membedded = len(todo)
         if len(todo) >= 200:  # a big catch-up: save it so the next open skips it
             self._save_vectors()
         return vec
+
+    def _meaning_all(self, vec: _Vectors) -> list[tuple[int, str]]:
+        """Line the vectors up with every note: drop the forgotten, and list
+        the notes with no vector or with a text changed since. A note never
+        changed (no history) still says what its vector was made from, so
+        only changed notes have their text read."""
+        ids = self._ids()
+        live = set(ids)
+        for nid in [i for i in vec.by if i not in live]:
+            vec.drop(nid)
+        have = vec.by
+        todo = [nid for nid in ids if nid not in have]
+        todo += [nid for nid in self._cx._history if nid in have and nid in live
+                 and not vec.has(nid, self._val(nid).text)]
+        todo.sort()
+        return [(nid, self._val(nid).text) for nid in todo]
+
+    def _is_note(self, nid: int) -> bool:
+        """Whether a record id is a live note (a remembered one, not a part)."""
+        cx = self._cx
+        flags = cx._flags
+        return (0 < nid < len(flags) and flags[nid] & 3 == 3  # live and remembered directly
+                and cx._pathways[cx._pid[nid]].kind == self._kind)
 
     def embed_notes(self, progress: Callable[[int, int], Any] | None = None) -> int:
         """Embed every note that has no vector yet (recall does this by itself
@@ -524,8 +635,8 @@ class Mind:
         """Ids of the pinned notes. Found once, then kept up to date by the
         writes that change tags."""
         if self._pinned is None:
-            cx = self._cx
-            self._pinned = {i for i in cx.memory_ids(Note) if Note(*cx._values(i)).pinned}
+            self._pinned = set(self._cx.ids_where(
+                Note, "tags", lambda tags: isinstance(tags, str) and PIN in tags.split()))
         return self._pinned
 
     def _repin(self, nid: int, tags: str) -> None:
@@ -558,10 +669,24 @@ class Mind:
         """Bring the index in line with the notes: add new ones, drop forgotten
         ones, and reindex any note with a version the index has not seen."""
         ids = self._ids()
-        live = set(ids)
-        for nid in idx.lens.keys() - live:
+        lens = idx.lens
+        if hasattr(lens, "ids"):  # numpy: compare whole arrays, not sets of a million
+            np = _meaning_mod._np
+            live = np.asarray(ids, dtype=np.int64)
+            la = lens.a
+            held = np.zeros(max(len(la), int(live.max()) + 1 if len(live) else 0), dtype=bool)
+            held[live] = True
+            gone = np.flatnonzero((la >= 0) & ~held[:len(la)]).tolist()
+            inside = live < len(la)
+            new = np.concatenate((live[~inside], live[inside][la[live[inside]] < 0]))
+            new = sorted(new.tolist())
+        else:
+            live = set(ids)
+            gone = lens.keys() - live
+            new = sorted(live - lens.keys())
+        for nid in gone:
             idx.drop(nid)
-        for nid in sorted(live - idx.lens.keys()):
+        for nid in new:
             idx.put(nid, self._val(nid), version=self._ver(nid))
         for nid in list(self._cx._history):
             if nid in idx.lens:
@@ -617,7 +742,7 @@ class Mind:
         note = _make(text, kind, subject, status, tags, source)
         with self._writing():
             if merge:
-                same = self._text_map().get(_norm(note.text))
+                same = self._same_text(note.text)
                 if same is not None:
                     self._merge_into(same, note)
                     self._touch(same)
@@ -626,12 +751,77 @@ class Mind:
             if note.pinned and self._pinned is not None:
                 self._pinned.add(ref.id)
             self._touch(ref.id)
-            self._idlist = self._live = self._then = None
+            self._added(ref.id, note)
             if self._texts is not None:
                 self._texts.setdefault(_norm(note.text), ref.id)
             if self._index is not None and ref.id not in self._index.lens:
                 self._index.put(ref.id, note, version=self._ver(ref.id))
         return ref.id
+
+    def _same_text(self, text: str) -> int | None:
+        """The note that already says this text (case and spacing ignored),
+        the oldest current one, or None. Inside a batch, or once built, a map
+        of every text answers; otherwise the word index narrows it to the
+        notes holding all of the text's words, so the first write after
+        opening a big memory does not read every note."""
+        key = _norm(text)
+        if self._texts is not None or self._batching:
+            return self._text_map().get(key)
+        terms = set(words(key)) if key.isascii() else None  # other letters can fold to new words
+        if not terms:
+            return self._text_map().get(key)
+        idx = self._words()
+        lists = []
+        for w in terms:
+            d = idx._list(w)
+            if not d:
+                return None  # no note has this word, so none says this text
+            lists.append(d)
+        lists.sort(key=len)
+        found = None
+        live = idx.lens
+        for nid in lists[0]:
+            if nid in live and all(nid in d for d in lists[1:]):
+                note = self._val(nid)
+                if _norm(note.text) == key:
+                    rank = (note.status in HIDDEN, nid)
+                    if found is None or rank < found:
+                        found = rank
+        return None if found is None else found[1]
+
+    def _added(self, nid: int, note: Note) -> None:
+        """Bring the id lists kept between writes up to date with a new note,
+        rather than build them again from every note on the next read."""
+        self._then = None
+        ids = self._idlist
+        if ids is None or (ids and nid <= ids[-1]):  # new ids are always the biggest; if not, start over
+            self._idlist = self._live = None
+            return
+        ids.append(nid)  # the same list, so whatever was kept with it stays good
+        if self._live is not None and self._live[0] is ids and note.status not in HIDDEN:
+            self._live[1].add(nid)
+            lm = self._lmask
+            if lm is not None and lm[0] is self._live[1]:
+                mask = lm[1]
+                if nid >= len(mask):
+                    np = _meaning_mod._np
+                    mask = np.concatenate((mask, np.zeros(max(nid + 1 - len(mask), len(mask) // 2 + 1024), dtype=bool)))
+                    self._lmask = (lm[0], mask)
+                mask[nid] = True
+        when = self._when
+        if when is not None and when[0] is ids:
+            t = self._cx._enc[nid]
+            if len(when) > 3:  # numpy: keep a note written last aside, to add at the end
+                times, more = when[1], when[3]
+                last = more[-1][0] if more else (times[-1] if len(times) else -math.inf)
+                if t >= last:
+                    more.append((t, nid))
+                else:
+                    self._when = None
+            else:
+                at = bisect.bisect_right(when[1], t)
+                when[1].insert(at, t)
+                when[2].insert(at, nid)
 
     def _text_map(self) -> dict[str, int]:
         """Normalized text -> the note that holds it (the oldest current one)."""
@@ -768,16 +958,28 @@ class Mind:
             df.update(toks)
         n = len(sets) or 1
         w = {t: math.log(1 + n / c) * (_LIGHT_WEIGHT if t in _LIGHT else 1.0) for t, c in df.items()}
-        # each note is looked up by its two rarest words: a note that says
+        # Each note is looked up by its two rarest words: a note that says
         # what another says holds both of that note's rarest words or all
-        # but a light share of its weight, so one of them is shared
-        post: dict[str, list[int]] = defaultdict(list)
-        rare: dict[int, list[str]] = {}
+        # but a light share of its weight, so one of them is shared. Two
+        # notes are compared only when they share one of their two rarest
+        # words and one note holds both of the other's (a pair scores above
+        # 0 only when one side's weighty words are all in the other, and
+        # those include its two rarest). So each note looks up, for each of
+        # its two rarest words and each other word it holds, the notes whose
+        # two rarest are that pair: a few lookups per note, not a walk
+        # through every note that shares a common word.
+        rare: dict[int, tuple[str, str]] = {}
+        byrare: dict[tuple[str, str], Any] = {}  # rarest pair -> a note id, or a list of them
         for nid, toks in sets.items():
-            r = sorted(toks, key=lambda t: (t in _LIGHT, df[t], t))[:2]
-            rare[nid] = r
-            for t in r:
-                post[t].append(nid)
+            a, b = sorted(toks, key=lambda t: (t in _LIGHT, df[t], t))[:2]
+            pair = rare[nid] = (a, b) if a < b else (b, a)
+            got = byrare.get(pair)
+            if got is None:
+                byrare[pair] = nid
+            elif type(got) is list:
+                got.append(nid)
+            else:
+                byrare[pair] = [got, nid]
         parent = {nid: nid for nid in sets}
 
         def root(x: int) -> int:
@@ -788,21 +990,29 @@ class Mind:
 
         pairs: dict[tuple[int, int], float] = {}
         for nid, toks in sets.items():
-            seen: set[int] = set()
-            key = keys[nid]
-            for t in rare[nid]:
-                for other in post[t]:
-                    if other <= nid or other in seen:
+            key, core = keys[nid], toks - _LIGHT
+            seen: set[int] = set()  # a pair met from both sides is scored twice, which is harmless
+            for u in rare[nid]:
+                for v in toks:
+                    if v == u:
                         continue
-                    seen.add(other)
-                    if keys[other] != key:
+                    got = byrare.get((u, v) if u < v else (v, u))
+                    if got is None:
                         continue
-                    score = _likeness(toks, sets[other], w)
-                    if score >= threshold:
-                        pairs[(nid, other)] = score
-                        ra, rb = root(nid), root(other)
-                        if ra != rb:
-                            parent[max(ra, rb)] = min(ra, rb)
+                    for other in (got if type(got) is list else (got,)):
+                        if other == nid or other in seen:
+                            continue
+                        seen.add(other)
+                        if keys[other] != key or not (core <= sets[other]
+                                                      or sets[other] - toks <= _LIGHT):
+                            continue
+                        pair = (nid, other) if nid < other else (other, nid)
+                        score = _likeness(sets[pair[0]], sets[pair[1]], w)
+                        if score >= threshold:
+                            pairs[pair] = score
+                            ra, rb = root(nid), root(other)
+                            if ra != rb:
+                                parent[max(ra, rb)] = min(ra, rb)
         groups: dict[int, set[int]] = defaultdict(set)
         for a, b in pairs:
             groups[root(a)].update((a, b))
@@ -958,8 +1168,6 @@ class Mind:
                 self._live = None
             if "text" in changes or "status" in changes:
                 self._texts = None
-            if "text" in changes:
-                self._msynced = None  # the note's vector is out of date
             if self._index is not None and nid in self._index.lens:
                 self._index.put(nid, note, old=old, version=self._ver(nid))
         return note
@@ -1094,12 +1302,18 @@ class Mind:
             faint = [i for i in target._ids()
                      if i not in keep and target._cx._strength(i, now) < fade_below]
             faded = [target._hit(i, target._val(i), 0.0, now) for i in faint]
-            for i in faint:
-                target.forget(i)
+            if apply:
+                for i in faint:
+                    target.forget(i)
+            # a preview leaves the faint notes in place, as forgetting a great
+            # many on the branch only to report them is slow; they are left
+            # out of what follows as if they were gone
+            gone = set() if apply else set(faint)
             hidden = target._where(status=one_of(*HIDDEN, "done"))
             rules = target._where(kind=one_of("rule", "preference"))
             said = [(i, target._cx._encodings[i]) for i in target._ids()
-                    if i not in hidden and i not in rules and target._cx._encodings[i] >= recurring_at]
+                    if i not in hidden and i not in rules and i not in gone
+                    and target._cx._encodings[i] >= recurring_at]
             said.sort(key=lambda p: (-p[1], -target._cx._strength(p[0], now), p[0]))
             recurring = [(target._hit(i, target._val(i), 1.0, now), n) for i, n in said[:limit]]
         return Sleep(apply, folded, faded, recurring)
@@ -1210,6 +1424,10 @@ class Mind:
                 now = self.clock()
                 for h in hits:
                     self._cx._reinforce(h.id, now, 0.25)
+                vec = self._mvec
+                if query and vec is not None and vec.topic_count():  # the topics this place used
+                    vec.heat_up(self.place or "*", vec.topics_of([h.id for h in hits if h.via is None][:5]),
+                                now, HEAT_HALF_LIFE)
                 if query:  # the best word matches were used together
                     for h in [h for h in hits if h.via is None][:LINK_RECALLED]:
                         self._touch(h.id)
@@ -1217,25 +1435,98 @@ class Mind:
         self._fresh()
         return self._rank(query, kind, subject, status, want, limit, spread, span)
 
+    def focus(self, place: str | None = None, hint: str | None = None) -> int:
+        """Say where the memory is being used now (a project's name), and
+        optionally what about (``hint``, e.g. "the settings screen"). With
+        ``embed`` and a memory large enough to keep its vectors on disk by
+        topic, the topics this place has used most, and those nearest the
+        hint, are read from disk ahead of the next recall. Returns how many
+        topics were read ahead (0 for a small memory, where every vector is
+        in memory already)."""
+        if place is not None:
+            self.place = place
+        if self.embed is None:
+            return 0
+        vec = self._meaning()
+        if not vec.topic_count():
+            return 0
+        q = _embed_query(self.embed, hint) if hint else None
+        return len(vec.warm_up(self.place or "*", self.clock(), HEAT_HALF_LIFE, hint=q))
+
+    def hot_topics(self, place: str | None = None, n: int = 8) -> list[dict[str, Any]]:
+        """The topics a place has used most lately (``place`` defaults to the
+        current one), warmest first: each a dict with ``topic``, ``heat`` and
+        ``notes``, the ids of a few of its notes. Empty for a memory too small
+        to keep its vectors on disk by topic."""
+        vec = self._mvec if self.embed is None else self._meaning()
+        if vec is None or not vec.topic_count():
+            return []
+        deep = vec._deep
+        out = []
+        for t, h in vec.hot(place or self.place or "*", self.clock(), HEAT_HALF_LIFE, n):
+            a, b = int(deep.starts[t]), int(deep.starts[t + 1])
+            ids = [int(i) for i in deep.ids[a:min(b, a + 5)]]
+            out.append({"topic": t, "heat": round(h, 3), "size": b - a, "notes": ids})
+        return out
+
+    def export_markdown(self, folder: str, *, outdated: bool = False, meta: bool = False,
+                        overwrite: bool = False) -> dict[str, Any]:
+        """Write the memory back out as Markdown files in ``folder``, one per
+        file the notes came from, each note under its heading (see
+        :mod:`engram.export` for how a note's file and heading are found).
+        Outdated notes are left out unless ``outdated``; ``meta`` adds a hidden
+        comment after each note with its id, kind, status, pin and strength.
+        A file already there is replaced only with ``overwrite``, and files
+        the export does not write are never touched. Nothing is strengthened.
+        Returns ``{"folder", "files", "notes", "paths"}``."""
+        from .export import to_markdown
+        return to_markdown(self, folder, outdated=outdated, meta=meta, overwrite=overwrite)
+
     def _written(self) -> tuple[list[float], list[int]]:
         """Every note's id sorted by when it was first written, with those
         times: the order a binary search over time needs. Kept until a write."""
+        np = _meaning_mod._np
         if self._when is None or self._when[0] is not self._ids():
             enc = self._cx._enc
-            pairs = sorted((enc[i], i) for i in self._ids())
-            self._when = (self._ids(), [t for t, _ in pairs], [i for _, i in pairs])
-        return self._when[1], self._when[2]
+            if np is not None:  # two numpy arrays, not a million Python floats and tuples
+                ids = np.asarray(self._ids(), dtype=np.int64)
+                times = np.frombuffer(enc, dtype=np.float64)[ids] if len(ids) else np.zeros(0)
+                order = np.lexsort((ids, times))
+                self._when = (self._ids(), times[order], ids[order], [])
+            else:
+                pairs = sorted((enc[i], i) for i in self._ids())
+                self._when = (self._ids(), [t for t, _ in pairs], [i for _, i in pairs])
+        when = self._when
+        if len(when) > 3 and when[3]:  # notes written since, all later than the rest: add them at the end
+            more = when[3]
+            self._when = when = (when[0], np.concatenate((when[1], np.array([t for t, _ in more]))),
+                                 np.concatenate((when[2], np.array([i for _, i in more], dtype=np.int64))), [])
+        return when[1], when[2]
 
-    def _span(self, since: Any, until: Any) -> set[int] | None:
+    def _span(self, since: Any, until: Any) -> "_Span | None":
         """The ids of notes first written from ``since`` to ``until``, found by
         binary search, or None when neither end is given."""
         if since is None and until is None:
             return None
         self._fresh()
         times, ids = self._written()
-        lo = 0 if since is None else bisect.bisect_left(times, _start_of(since))
-        hi = len(times) if until is None else bisect.bisect_right(times, parse_time(until))
-        return set(ids[lo:hi]) if hi > lo else set()
+        if isinstance(times, list):
+            lo = 0 if since is None else bisect.bisect_left(times, _start_of(since))
+            hi = len(times) if until is None else bisect.bisect_right(times, parse_time(until))
+        else:
+            lo = 0 if since is None else int(times.searchsorted(_start_of(since), "left"))
+            hi = len(times) if until is None else int(times.searchsorted(parse_time(until), "right"))
+        return _Span(self, ids, lo, hi)
+
+    def _written_np(self):
+        """_written's ids as a numpy array, kept while that list is unchanged."""
+        _, ids = self._written()
+        if not isinstance(ids, list):
+            return ids
+        got = self._when_np
+        if got is None or got[0] is not ids or got[1] != len(ids):
+            got = self._when_np = (ids, len(ids), _meaning_mod._np.array(ids, dtype=_meaning_mod._np.int64))
+        return got[2]
 
     def _candidates(self, kind, subject, status) -> set[int]:
         cond = {k: v for k, v in (("kind", kind), ("subject", subject), ("status", status)) if v}
@@ -1248,16 +1539,107 @@ class Mind:
             ids -= self._where(status=one_of(*HIDDEN))
         return ids
 
+    def _strongest(self, ids: set[int], now: float, n: int) -> list[int]:
+        """The ``n`` strongest of ``ids`` (or a few more, at ties), found
+        with numpy over the store's strength columns."""
+        np, cx = _meaning_mod._np, self._cx
+        arr = np.fromiter(ids, dtype=np.int64, count=len(ids))
+        st = np.frombuffer(cx._str, dtype=np.float64)[arr]
+        if cx.half_life is not None:
+            touch = np.frombuffer(cx._touch, dtype=np.float64)[arr]
+            decayed = st * np.power(0.5, np.maximum(0.0, now - touch) / cx.half_life)
+            pins = self._pins()
+            if pins:
+                held = np.isin(arr, np.fromiter(pins, dtype=np.int64, count=len(pins)))
+                decayed = np.where(held, st, decayed)
+            st = decayed
+        if n >= len(arr):
+            return arr.tolist()
+        cut = np.partition(st, len(st) - n)[len(st) - n]
+        return arr[st >= cut].tolist()
+
+    def _mixed(self, rel: dict[int, float], now: float) -> dict[int, float]:
+        """Each matched note's score: word match 0.8, strength 0.2."""
+        np = _meaning_mod._np
+        if np is None or len(rel) < 256:
+            return {i: 0.8 * r + 0.2 * self._prior(i, now) for i, r in rel.items()}
+        ids = np.fromiter(rel.keys(), np.int64, len(rel))
+        r = np.fromiter(rel.values(), np.float64, len(rel))
+        return dict(zip(ids.tolist(), (0.8 * r + 0.2 * self._priors(ids, now)).tolist()))
+
+    def _scored_np(self, query: str, ids: set[int], k: int | None, now: float
+                   ) -> tuple[dict[int, float], float]:
+        """_relevance then _mixed, in numpy from the word index's arrays to the
+        scores, with the same steps on the same numbers."""
+        np = _meaning_mod._np
+        got, lex, cut = self._words().top(query, k, ids, mask=self._live_mask(ids), arrays=True)
+        top = float(lex.max()) if len(lex) else 0.0
+        if top:
+            rel, cut = lex / top, cut / top
+        else:
+            got, rel, cut = got[:0], lex[:0], 0.0
+        if self.embed is not None:  # _by_meaning, on arrays
+            sims = self._meaning().search(_embed_query(self.embed, query), ids)
+            sims = {i: v for i, v in sims.items() if v > 0}
+            if sims:
+                hi, lo = max(sims.values()), min(sims.values())
+                if len(sims) < 2:
+                    lo = 0.0
+                span, w = hi - lo, self.meaning_weight
+                rel = (1 - w) * rel
+                sid = np.fromiter(sims.keys(), np.int64, len(sims))
+                add = np.array([w * ((v - lo) / span if span > 1e-9 else 1.0) for v in sims.values()])
+                order = np.argsort(got, kind="stable")
+                at = np.searchsorted(got[order], sid) if len(got) else np.zeros(len(sid), np.int64)
+                found = np.zeros(len(sid), dtype=bool)
+                if len(got):
+                    ok = at < len(got)
+                    found[ok] = got[order[at[ok]]] == sid[ok]
+                rel = rel.copy()
+                rel[order[at[found]]] += add[found]  # sims holds each id once
+                got = np.concatenate((got, sid[~found]))
+                rel = np.concatenate((rel, 0.0 + add[~found]))
+        if not len(got):
+            return {}, 0.0
+        rel = np.minimum(rel, 1.0)
+        keep = rel > 0
+        got, rel = got[keep], rel[keep]
+        return dict(zip(got.tolist(), (0.8 * rel + 0.2 * self._priors(got, now)).tolist())), cut
+
+    def _priors(self, ids, now: float):
+        """_prior for many notes at once (a numpy array of ids), to the last
+        bit the same: the same steps on the same numbers."""
+        np, cx = _meaning_mod._np, self._cx
+        s = np.frombuffer(cx._str, dtype=np.float64)[ids]
+        if cx.half_life is not None:
+            touch = np.frombuffer(cx._touch, dtype=np.float64)[ids]
+            # the power is taken with Python's own (the C library's pow, as
+            # _strength uses), as numpy's may differ in the last bit
+            gone = np.maximum(0.0, now - touch) / cx.half_life
+            decayed = s * _HALF_POW(0.5, gone).astype(np.float64)
+            frozen = cx._frozen
+            held = frozen() if frozen is not None else None
+            if held:
+                keep = np.isin(ids, np.fromiter(held, np.int64, len(held)))
+                decayed = np.where(keep, s, decayed)
+            s = decayed
+        return s / (s + 1.0)
+
     def _prior(self, nid: int, now: float) -> float:
         """How much a note counts before any words: its strength, 0..1."""
         s = self._cx._strength(nid, now)
         return s / (s + 1.0)
 
     def _rank(self, query, kind, subject, status, want, limit, spread=True,
-              span: set[int] | None = None) -> list[Hit]:
+              span: "_Span | None" = None) -> list[Hit]:
         ids = self._candidates(kind, subject, status)
         if span is not None:
-            ids = {i for i in span if i in ids} if len(span) < len(ids) else ids & span
+            live = self._live_mask(ids)
+            if live is not None and len(span) > 4096:
+                # a wide span: the notes in it as a mask, not a set of each id
+                ids = _Ids(live & span.mask(len(live)))
+            else:
+                ids = span.set() & ids  # set & set walks the smaller one, in C
         if not ids:
             return []
         now = self.clock()
@@ -1267,8 +1649,11 @@ class Mind:
             exact = want or self.embed is not None or self.rerank is not None
             k = None if exact else max(4 * limit, 32)
             while True:
-                rel, cut = self._relevance(query, ids, k)
-                scored = {i: 0.8 * r + 0.2 * self._prior(i, now) for i, r in rel.items()}
+                if _meaning_mod._np is not None:
+                    scored, cut = self._scored_np(query, ids, k, now)
+                else:
+                    rel, cut = self._relevance(query, ids, k)
+                    scored = self._mixed(rel, now)
                 picked = self._pick(scored, want, limit)
                 if not cut:
                     break
@@ -1284,8 +1669,18 @@ class Mind:
                     picked = self._pick(scored, want, limit)
                     picked = self._see_also(picked, strong, scored, want, limit)
         else:
-            scored = {i: self._prior(i, now) for i in ids}
-            picked = self._pick(scored, want, limit)
+            picked = None
+            if len(ids) > 20_000 and _meaning_mod._np is not None:
+                # many notes and no words: rank them all at once by strength,
+                # then score only the strongest few one by one
+                few = self._strongest(ids, now, 4 * limit + 64)
+                scored = {i: self._prior(i, now) for i in few}
+                picked = self._pick(scored, want, limit)
+                if len(picked) < limit:  # tags or repeats left too few: score them all
+                    picked = None
+            if picked is None:
+                scored = {i: self._prior(i, now) for i in ids}
+                picked = self._pick(scored, want, limit)
             via = {}
         return [self._hit(i, note, scored[i], now, via.get(i)) for i, note in picked]
 
@@ -1355,8 +1750,26 @@ class Mind:
         out: list[tuple[int, Note]] = []
         seen: set[str] = set()
         key = lambda i: (-scored[i], -i)  # noqa: E731
-        first = heapq.nsmallest(2 * limit + 8, scored, key=key)
-        for order in (first, sorted(scored, key=key)[len(first):]):
+        np = _meaning_mod._np
+        n = 2 * limit + 8
+        if np is not None and len(scored) > 4 * n:
+            # the same order as the key: highest score first, then highest id
+            ids = np.fromiter(scored.keys(), np.int64, len(scored))
+            vals = np.fromiter(scored.values(), np.float64, len(scored))
+            cut = np.partition(vals, len(vals) - n)[len(vals) - n]
+            near = np.flatnonzero(vals >= cut)  # the best n, and any tied with the last
+            order = near[np.lexsort((-ids[near], -vals[near]))][:n]
+            first = ids[order].tolist()
+        else:
+            first = heapq.nsmallest(n, scored, key=key)
+
+        def rest():
+            have = set(first)
+            return (i for i in sorted(scored, key=key) if i not in have)
+
+        for order in (first, None):
+            if order is None:
+                order = rest()
             for i in order:
                 note = self._val(i)
                 if want and not set(want) <= note.tag_set():
@@ -1372,11 +1785,28 @@ class Mind:
                 break
         return out
 
+    def _live_mask(self, ids: set[int]):
+        """The set of live notes as a numpy mask by id, kept (and kept up to
+        date by new notes) while that set is, so a search need not build one.
+        None for any other set, or without numpy."""
+        np = _meaning_mod._np
+        if type(ids) is _Ids:
+            return ids.mask
+        if np is None or self._live is None or ids is not self._live[1]:
+            return None
+        lm = self._lmask
+        if lm is None or lm[0] is not ids:
+            arr = np.fromiter(ids, np.int64, len(ids))
+            mask = np.zeros(int(arr.max()) + 1 if len(arr) else 0, dtype=bool)
+            mask[arr] = True
+            self._lmask = lm = (ids, mask)  # holds the set, so its id cannot be reused
+        return lm[1]
+
     def _relevance(self, query: str, ids: set[int], k: int | None = None
                    ) -> tuple[dict[int, float], float]:
         """Word match of the notes in ``ids``, 0..1, and a bound for notes left
         out (0 when every match is scored)."""
-        lex, cut = self._words().top(query, k, ids)
+        lex, cut = self._words().top(query, k, ids, mask=self._live_mask(ids))
         top = max(lex.values(), default=0.0)
         rel = {i: s / top for i, s in lex.items()} if top else {}
         cut = cut / top if top else 0.0
@@ -1424,7 +1854,7 @@ class Mind:
         return self._then
 
     def _recall_then(self, query, kind, subject, status, want, when, limit,
-                     span: set[int] | None = None) -> list[Hit]:
+                     span: "_Span | None" = None) -> list[Hit]:
         self._fresh()
         starts, order_ids, past = self._timeline()
         # Notes whose current version began by then say now what they said then.
@@ -1433,6 +1863,7 @@ class Mind:
         if later:
             current = current - set(later)
         if span is not None:
+            span = span.set()
             current = current & span
             past = [p for p in past if p[2] in span]
         olds = {}  # id -> (note, words, length) of the version that held then
@@ -1653,7 +2084,7 @@ class Mind:
         :meth:`diff`, then :meth:`merge` it back or just drop it."""
         self._fresh()
         out = Mind(None, half_life=self.half_life, embed=self.embed, clock=self.clock,
-                   meaning_weight=self.meaning_weight, _cortex=self._cx.fork())
+                   meaning_weight=self.meaning_weight, place=self.place, _cortex=self._cx.fork())
         if self._mvec is not None and self._mvec.token == self._cx._token:
             out._mvec = self._mvec.copy()  # the branch's notes start with the same vectors
             out._mvec.token, out._mvec.changes = out._cx._token, 0
@@ -1702,6 +2133,7 @@ class Mind:
             d = self._cx.merge(branch._cx, prefer=prefer)
             self._stale = True
             self._pinned = None  # the branch may have pinned or unpinned notes
+            self._mcx = None  # line the vectors up with every note again
         self._idlist = self._live = self._then = self._texts = None
         return {b: r.id for b, r in zip(new_on_branch, d.added)}
 
@@ -1711,6 +2143,8 @@ LINK_RATE = 0.2  # link weight a pair gains each episode it is used together in
 LINK_WINDOW = 16  # a note used in an episode links to this many notes used before it
 LINK_RECALLED = 3  # how many of a recall's best word matches count as used
 SPREAD = 0.5  # a fully linked note scores up to this share of the note linking it
+WORDS_SAVE_ALWAYS = 50_000  # below this many notes, every batch saves the word index
+HEAT_HALF_LIFE = 14 * 86400.0  # a topic's use counts half as much two weeks later
 SAVE_VECTORS_EVERY = 4096  # while embedding many notes, save the vectors this often
 SEE_ALSO = 0.4  # a link this strong (two episodes together, or by hand) keeps a place in recall
 
@@ -1728,6 +2162,18 @@ _DAYS = re.compile(r"\b(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(
 
 def _stem(word: str) -> str:
     """A rough stem, so "listings", "listing" and "listed" compare as one word."""
+    got = _STEMS.get(word)
+    if got is None:
+        got = _stem_of(word)
+        if len(_STEMS) < 200_000:  # words repeat a lot: each is worked out once
+            _STEMS[word] = got
+    return got
+
+
+_STEMS: dict[str, str] = {}
+
+
+def _stem_of(word: str) -> str:
     if word.endswith("es") and len(word) > 4 and word[:-2].endswith(("s", "x", "z", "ch", "sh")):
         word = word[:-2]
     elif word.endswith("s") and len(word) > 3 and not word.endswith(("ss", "us", "is")):
@@ -1754,15 +2200,33 @@ def _gist(text: str) -> frozenset[str]:
     """The words two wordings of one memory are compared by. Names like
     read_csr or net.c stay whole, so read_csr and write_csr differ, and a
     word in capitals (AND, OR) is kept even where "and" would be skipped."""
-    out = {t.lower() for t in _IDENT.findall(text)}
-    for word in _ANYWORD.findall(_IDENT.sub(" ", text)):
-        low = word.lower()
-        if low in _STOP and not (word.isupper() and len(word) > 1):
-            continue
-        t = _stem(low)
-        if len(t) > 1:
+    out: set[str] = set()
+    if "_" in text or "." in text:  # only then can it hold a name like read_csr
+        names = _IDENT.findall(text)
+        if names:
+            out.update(t.lower() for t in names)
+            text = _IDENT.sub(" ", text)
+    seen = _GIST_WORDS
+    for word in _ANYWORD.findall(text):
+        t = seen.get(word)
+        if t is None:
+            t = _gist_word(word)
+            if len(seen) < 200_000:  # words repeat a lot: each is worked out once
+                seen[word] = t
+        if t:
             out.add(t)
     return frozenset(out)
+
+
+_GIST_WORDS: dict[str, str] = {}  # word as written -> what it counts as ("" for none)
+
+
+def _gist_word(word: str) -> str:
+    low = word.lower()
+    if low in _STOP and not (word.isupper() and len(word) > 1):
+        return ""
+    t = _stem(low)
+    return t if len(t) > 1 else ""
 
 
 def _likeness(a: frozenset[str], b: frozenset[str], w: dict[str, float],

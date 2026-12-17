@@ -48,6 +48,7 @@ from .receptors import (NOT_POSSIBLE, DataclassReceptor, DictReceptor, ListRecep
 _BUILDING = object()  # marks a record being rebuilt that has no shell yet
 # Types stored exactly as they are (a fast path past the codec).
 _NATIVE = {str: "str", int: "int", float: "float", bool: "bool", type(None): "none"}
+RELATED_SCAN = 5000  # notes weighed at most when finding what is related to one note
 
 
 def backends() -> dict[str, str]:
@@ -178,6 +179,10 @@ class Cortex:
         self._rplans: dict[int, tuple] = {}  # shape -> how to rebuild it quickly
         self._rtypes: dict[type, Receptor] = {}  # class -> the built-in receptor for it
         self._wgen = 0  # bumped by every change to a record
+        # Off (None) unless a reader turns it on with a list: the ids of the
+        # records added, changed or forgotten since that reader last looked,
+        # so it can catch up without going over every record. Not saved.
+        self.__dict__.setdefault("_changed", None)
         self._cache_mode = self.rebuild
 
     # ------------------------------------------------------------------ setup
@@ -404,6 +409,8 @@ class Cortex:
         self._flags[eid] |= ROOT
         if self._dirty is not None:
             self._dirty.add(eid)
+        if self._changed is not None:
+            self._changed.append(eid)
         self._activate(eid)
         return EngramRef(eid)
 
@@ -554,6 +561,9 @@ class Cortex:
                                                or _vkey(a) != _vkey(b)))
             if not changed and cyclic == was_cyclic:
                 return  # nothing new
+        if self._changed is not None:
+            self._changed.append(eid)
+        if pid == old_pid:
             store = self._stores[pid]
             for i in changed:
                 store.set(row, i, values[i])
@@ -1296,10 +1306,15 @@ class Cortex:
         """Memories related to this one, by links and by shared field values."""
         eid = self._eid(ref)
         mine = {self._ikey(*pr) for pr in self._pairs(self._pid[eid], self._values(eid))}
-        df = {k: len(self._matches(k)) for k in mine}
+        found = {k: self._matches(k) for k in mine}
+        df = {k: len(v) for k, v in found.items()}
         candidates: set[int] = set(self._links.get(eid, {}))
-        for k in mine:
-            candidates |= self._matches(k)
+        room = RELATED_SCAN
+        for k in sorted(found, key=lambda k: df[k]):  # rarest values first: they say the most
+            if df[k] > room:
+                break  # a value this common (a kind most notes share) says little about this one
+            candidates |= found[k]
+            room -= df[k]
         candidates.discard(eid)
         out = []
         for other in candidates:
@@ -1344,6 +1359,8 @@ class Cortex:
 
     def _drop(self, eid: int) -> set[int]:
         self._wgen += 1
+        if self._changed is not None:
+            self._changed.append(eid)
         self._cache.pop(eid, None)
         children = set(self._refs(eid))
         for child in children:
@@ -1387,6 +1404,29 @@ class Cortex:
         kname = None if kind is None else (kind_name(kind) if isinstance(kind, type) else kind)
         return [EngramRef(eid) for eid in self._live() if self._flags[eid] & ROOT
                 and (kname is None or self._pathways[self._pid[eid]].kind == kname)]
+
+    def ids_where(self, kind: type | str, field: str, test: Callable[[Any], bool]) -> list[int]:
+        """Ids of the records of ``kind`` (remembered directly) whose
+        ``field`` holds a stored value that passes ``test``. Each distinct
+        value is tested once, not each record, so a test over a field with
+        few values (tags, a status) is quick however many records there are."""
+        kname = kind_name(kind) if isinstance(kind, type) else kind
+        fkey = _fkey(field)
+        out: list[int] = []
+        for pid, p in self._pathways.items():
+            store = self._stores.get(pid)
+            if p.kind != kname or p.fields is None or store is None or not store.live:
+                continue
+            for pos, f in enumerate(p.fields):
+                if _fkey(f) != fkey:
+                    continue
+                col = store.cols[pos]
+                values = col.values
+                for code in list(col.lookup.values()):
+                    if test(values[code]):
+                        out.extend(store.eids_with(pos, values[code]))
+        flags, want = self._flags, LIVE | ROOT
+        return sorted({e for e in out if flags[e] & want == want})
 
     def memory_ids(self, kind: type | str | None = None) -> list[int]:
         """The ids of :meth:`memories`, found without building a ref for each."""
@@ -1463,6 +1503,7 @@ class Cortex:
         d["_where"], d["_refpos"] = {}, {}
         d["_episode"], d["_base"] = None, None
         d["_frozen"] = None  # a branch's owner says what it pins
+        d["_changed"] = None
         d["_disk"] = d["_dirty"] = d["_pdirty"] = None
         d["_hnew"] = {}
         d["_token"] = uuid.uuid4().hex
@@ -1708,7 +1749,7 @@ class Cortex:
         state["_kinds"] = {}  # classes are found again by name
         state["_where"] = {}
         state["_refpos"] = {}
-        for name in ("_cache", "_rplans", "_rtypes", "_wgen", "_cache_mode"):
+        for name in ("_cache", "_rplans", "_rtypes", "_wgen", "_cache_mode", "_changed"):
             state.pop(name, None)
         state["_links"] = dict(self._links)
         del state["_parents"]

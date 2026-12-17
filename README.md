@@ -152,7 +152,7 @@ included; `benchmarks/` has the runners so you can test on yours.
 
 ## Status
 
-A prototype (0.11.0): 284 tests pass, the file format may still change, and it
+A prototype (0.12.0): 335 tests pass, the file format may still change, and it
 has been used by one person so far. Python 3.10+. MIT license. Issues and
 ideas are welcome.
 
@@ -346,6 +346,39 @@ with mind.session() as s:        # work in a branch, merge back at the end
   4-core CPU) and needs a larger model download, so it stays off unless you
   turn it on.
 
+- **Lean at a million notes** (0.12): pages of text and word lists are kept
+  in memory only while they are used (least recently used go first). A store
+  of 1,000,000 notes opens in about 0.2 s and a recall takes tens of
+  milliseconds.
+
+- **Topic loading** (0.12, with meaning search): past 50,000 notes the
+  vectors are grouped into topics (k-means, about the square root of the
+  note count). Only a short gist of each vector (one bit per number) stays
+  in memory; the full vectors stay on disk, grouped by topic, and only the
+  rows a recall needs are read. On 1,000,000 notes with meaning search,
+  memory use went from about 2 GB to about 0.5 GB with the same recall,
+  and the first recall from 5.1 s to 1.05 s.
+  Each place (`Mind(path, place="my-repo")`) learns which topics it uses;
+  that heat fades over two weeks and those topics are read ahead when the
+  store opens. `mind.focus("my-repo", "the settings screen")` reads ahead
+  the topics closest to what a session is working on.
+
+- **Markdown export** (0.12): `mind.export_markdown("out/")` writes the
+  memory back out as Markdown, one file per file the notes came from, each
+  note under its heading (or under its kind, such as Rules or Decisions).
+  Outdated notes are left out unless `outdated=True`; `meta=True` adds a
+  hidden comment with each note's id, kind and strength. Files already in
+  the folder are never replaced unless `overwrite=True`. Notes imported from
+  a vault and exported again come back the same.
+
+- **Store viewer** (0.12): `engram-view memory.engram` opens a page in your
+  browser to look through a memory: counts and strength, topics on a map
+  with how hot each is per place, pinned notes, fading notes and the ones
+  the next sleep pass would forget, notes by file and heading, and each
+  note with its history and related notes. It only reads, saves nothing,
+  and answers only this computer (127.0.0.1). At 1,000,000 notes it takes
+  about 8 s to open, then every view under 1 s.
+
 ### Connect it to an AI client
 
 Install once on the computer that runs the client:
@@ -371,7 +404,7 @@ The server tells the client to call `briefing` at the start of a session,
 `recall` before saying it doesn't know, `remember` for durable facts, and
 `update` when a fact changes. Its tools: briefing, remember, recall, update,
 forget, pin, unpin, history, changes, related, repeats, corrections,
-fold_repeats, sleep, start_plan, plan_changes, merge_plan and drop_plan.
+fold_repeats, sleep, focus, export, start_plan, plan_changes, merge_plan and drop_plan.
 `remember` takes `pinned`, and `update` with new tags keeps a pin (only
 `unpin` takes it off). Folding, the sleep pass
 and merging a plan happen only when the user asks. `examples/ai_session.py` shows two

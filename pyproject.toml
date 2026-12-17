@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "engram-mind"
-version = "0.11.0"
+version = "0.12.0"
 description = "Brain-style long-term memory for AI agents: strength and fading, linked recall, full history, optional meaning search, MCP server."
 requires-python = ">=3.10"
 readme = "README.md"
@@ -32,6 +32,7 @@ meaning = ["fastembed>=0.3", "numpy>=1.21"]
 engram-mcp = "engram.mcp_server:main"
 engram-mind = "engram.mcp_server:main"
 engram-code-mcp = "engram.code_server:main"
+engram-view = "engram.viewer:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
