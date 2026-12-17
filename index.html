@@ -494,16 +494,16 @@ body{overflow-x:hidden}
 <section id="recall">
   <div class="eyebrow rv">New in 0.11</div>
   <h2 class="rv">Pushing recall higher</h2>
-  <p class="rv">New in 0.11. Every setting was tuned on half the questions and scored once on the other 247, so the gains are not tuned to the test. Here each user message is one note.</p>
+  <p class="rv">New in 0.11. Every setting was tuned on half the questions and scored once on the other 247, so the gains are not tuned to the test. Measured on 0.12.0. Here each user message is one note.</p>
   <div class="card rv zoom">
     <svg class="chart" id="push" viewBox="0 0 640 210" role="img" aria-label="All answer sessions in the top 5 on the held-out half"></svg>
-    <p class="small muted">Meaning search uses a small local model (bge-small) and adds under 0.1 s a recall. The reranker (bge-reranker-v2-m3, int8, about 570 MB) rereads the top 30 next to the question and adds about 5 s on 4 CPU cores, so it is off unless you turn it on. Both return the same number of notes, so the model reads no extra tokens.</p>
+    <p class="small muted">Meaning search uses a small local model (bge-small) and adds under 0.1 s a recall. The reranker (bge-reranker-v2-m3, int8, about 570 MB) rereads the top 30 next to the question and adds about 1.7 s on 4 CPU cores, so it is off unless you turn it on. Both return the same number of notes, so the model reads no extra tokens.</p>
     <details><summary>Show the numbers</summary><div class="scroll"><table id="pushTable"></table></div></details>
   </div>
   <p class="rv">Notes are kept in the order they were written, so a time span is found by binary search before anything is scored. Asking for one week on 48,000 notes spread over three years:</p>
   <div class="card rv zoom">
     <svg class="chart" id="span" viewBox="0 0 640 170" role="img" aria-label="Milliseconds per recall"></svg>
-    <p class="small muted">Recalling 500 and then filtering by date was slowest and still missed 63% of the right notes in the span. The binary search finds all of them.</p>
+    <p class="small muted">Recalling 500 and then filtering by date was slowest and still missed 70% of the right notes in the span. The binary search finds all of them.</p>
   </div>
 </section>
 
@@ -562,6 +562,7 @@ body{overflow-x:hidden}
   <div class="eyebrow rv">Method</div>
   <h2 class="rv">How this was measured</h2>
   <div class="rv">
+  <p><b>Measured on 0.12.0.</b> Every benchmark on this page was rerun on the 0.12.0 code on Dec 17, 2026. Word search scored exactly as on 0.11; meaning search and the reranker came out slightly higher; "Best word tweaks" is the one result from 0.11 that was not rerun.</p>
   <p>No language model was called. Each method chooses the text a model would see, and we check whether the turns LongMemEval marks as holding the answer are in it. That makes the runs cheap and repeatable, but it measures retrieval, not final answers.</p>
   <p>The stock memory and vault methods are our reproductions of what the docs describe, not the products. The stock index has one line per session (its date and 15 most distinctive words, standing in for a title the agent would write), and the agent reads the sessions whose lines best match the question. The vault agent greps every keyword in the question and reads the files that match the most. A real agent writes better titles and can search again, so treat these as reasonable baselines, not exact scores for those products. With about 50 sessions the index fits every tool's start-up budget, so Claude Code, Codex and Antigravity behave the same here; the budgets start to matter past about 200 memories.</p>
   <p>Run it yourself:</p>
@@ -724,9 +725,9 @@ const D = {
              ["One session, each file read once","$7.32","$17.45","$69"],["New session each question, cache expired","$5.85","$11.50","$112"],
              ["Best case: files lined up first","$1.27","$5.95","$15.50"]],
   sessions: [["Engram",86.4],["BM25, same setup",83.2],["BM25, agentmemory",84.7]],
-  push: [["Words only",87.0],["Best word tweaks",88.3],["Words + meaning",91.5],["+ local reranker",93.5]],
-  pushTypes: [["Across several sessions","45 of 60","53 of 60","55 of 60"],["Dates and time","59 of 75","61 of 75","66 of 75"],["Preferences","13 of 14","14 of 14","12 of 14"],["All 247","87.0%","91.5%","93.5%"]],
-  span: [["Recall 500, then filter",30],["Full recall",7.5],["One week, binary search",0.43]],
+  push: [["Words only",87.0],["Best word tweaks (0.11)",88.3],["Words + meaning",91.9],["+ local reranker",93.9]],
+  pushTypes: [["Across several sessions","45 of 60","53 of 60","54 of 60"],["Dates and time","59 of 75","62 of 75","67 of 75"],["Preferences","13 of 14","14 of 14","13 of 14"],["All 247","87.0%","91.9%","93.9%"]],
+  span: [["Recall 500, then filter",9.6],["Full recall",2.1],["One week, binary search",0.5]],
   persona: [["Engram, no model",47.0],["BM25, no model",49.3],["Frontier models, whole chat",50],["Chance",25]]
 };
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -863,7 +864,7 @@ function build(){
   cacheBars();
   hbars("sessions", D.sessions.map((r,i)=>[r[0],r[1],i?"--ceiling":"--engram"]), {max:100, fmt:v=>v+"%"});
   hbars("push", D.push.map((r,i)=>[r[0],r[1],i<2?"--ceiling":"--engram"]), {max:100, left:200, fmt:v=>v+"%"});
-  hbars("span", D.span.map((r,i)=>[r[0],r[1],i===2?"--engram":"--ceiling"]), {max:30, left:200, fmt:v=>v+" ms"});
+  hbars("span", D.span.map((r,i)=>[r[0],r[1],i===2?"--engram":"--ceiling"]), {max:10, left:200, fmt:v=>v+" ms"});
   document.getElementById("pushTable").innerHTML = "<tr><th>Question type</th><th>Words only</th><th>+ meaning</th><th>+ reranker</th></tr>" +
     D.pushTypes.map(r => "<tr>" + r.map(c => `<td>${c}</td>`).join("") + "</tr>").join("");
   hbars("persona", D.persona.map((r,i)=>[r[0],r[1],i===0?"--engram":i===3?"--chance":"--ceiling"]), {max:100, left:200, fmt:v=>(v===50?"about ":"")+v+"%"});
