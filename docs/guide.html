@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Engram guide: memory for your AI, in plain words</title>
 <meta name="description" content="A plain-language guide to Engram, long-term memory for AI agents: what it does, how to set it up, and what to say to your AI.">
+<script>document.documentElement.classList.add('js')</script>
 <style>
 :root{--bg:#fbfaf7;--s1:#ffffff;--s2:#f2f0ea;--bd:#e2ded4;--tx:#191919;--t2:#5c5c5c;--ac:#257de0;--acs:rgba(37,125,224,.12);
 --note:#fff6d6;--notebd:#d8c27a;--sans:system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;--mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
@@ -162,6 +163,91 @@ figure.dia{margin:14px -6px 0}
 .formula{font:1rem/1.6 var(--mono);background:var(--s1);border:1px solid var(--bd);border-radius:12px;padding:12px 14px;margin:12px 0;overflow-x:auto;white-space:nowrap}
 @media (max-width:560px){.intro h1{font-size:1.75rem}.site nav{margin-left:0;gap:2px}.site nav a{font-size:13.5px;padding:0 8px}.site .theme{min-height:40px;padding:0 10px;font-size:13.5px}}
 
+:root{--ease:cubic-bezier(.2,.75,.1,1);--g1:#257de0;--g2:#7c5cff;--g3:#00a896;--topbar-h:58px}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--g1:#5aa2f2;--g2:#a48bff;--g3:#2fd1b6}}
+:root[data-theme=dark]{--g1:#5aa2f2;--g2:#a48bff;--g3:#2fd1b6}
+html{scroll-behavior:smooth;scroll-padding-top:calc(var(--topbar-h) + 52px)}
+body{overflow-x:hidden}
+
+/* top bar */
+.progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:40;pointer-events:none}
+.progress i{display:block;height:100%;transform-origin:0 50%;transform:scaleX(var(--p,0));
+  background:linear-gradient(90deg,var(--g1),var(--g2),var(--g3))}
+.topbar{position:sticky;top:0;z-index:30;border-bottom:1px solid transparent;transition:border-color .3s,background .3s;
+  background:color-mix(in srgb,var(--bg) 80%,transparent);-webkit-backdrop-filter:saturate(1.6) blur(16px);backdrop-filter:saturate(1.6) blur(16px)}
+.topbar.scrolled{border-bottom-color:var(--bd)}
+.topbar .in{max-width:1120px;margin:0 auto;padding:0 18px;height:var(--topbar-h);display:flex;align-items:center;gap:10px}
+.topbar .home{display:flex;align-items:center;gap:9px;color:var(--tx);text-decoration:none;font-weight:680;font-size:18px;letter-spacing:-.01em}
+.topbar nav{display:flex;gap:2px;margin-left:auto;align-items:center}
+.topbar nav a{position:relative;display:inline-flex;align-items:center;min-height:40px;padding:0 12px;border-radius:999px;color:var(--t2);text-decoration:none;font-size:14.5px;transition:color .2s,background .2s}
+.topbar nav a:hover{color:var(--tx);background:var(--s2)}
+.topbar nav a[aria-current=page]{color:var(--tx);background:var(--s2);font-weight:600}
+.topbar .theme{min-height:40px;min-width:40px;margin-left:6px;border:1px solid var(--bd);background:var(--s1);color:var(--tx);border-radius:999px;font:14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 14px;cursor:pointer}
+.topbar .neurons{width:30px;height:30px}
+@media (max-width:640px){.topbar .in{padding:0 10px;gap:4px}.topbar .home span{display:none}
+  .topbar nav a{padding:0 9px;font-size:13.5px}.topbar .theme{padding:0 10px;font-size:13.5px;margin-left:2px}.topbar nav a.opt{display:none}}
+
+/* type */
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font:600 12.5px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  text-transform:uppercase;letter-spacing:.08em;color:var(--ac)}
+.eyebrow.pill{padding:8px 14px;border:1px solid var(--bd);border-radius:999px;background:var(--s1);color:var(--tx);text-decoration:none;
+  text-transform:none;letter-spacing:0;font:500 14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:border-color .25s,transform .25s var(--ease)}
+.eyebrow.pill:hover{border-color:var(--ac);transform:translateY(-1px)}
+.eyebrow.pill .new{font:700 11px/1 ui-monospace,Menlo,monospace;letter-spacing:.06em;text-transform:uppercase;color:#fff;background:var(--ac);border-radius:999px;padding:5px 8px}
+.eyebrow.pill .arr{transition:transform .25s var(--ease)}
+.eyebrow.pill:hover .arr{transform:translateX(3px)}
+.grad{background:linear-gradient(90deg,var(--g1),var(--g2),var(--g3),var(--g1));background-size:300% 100%;
+  -webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;animation:sheen 9s linear infinite}
+@keyframes sheen{to{background-position:300% 0}}
+
+/* headline words rise in */
+.rise .w{display:inline-block;overflow:hidden;vertical-align:top;padding-bottom:.1em;margin-bottom:-.1em}
+.js .rise .w>span{display:inline-block;transform:translateY(108%);transition:transform 1s var(--ease);transition-delay:calc(var(--i,0)*65ms + 80ms)}
+.js .rise.in .w>span{transform:none}
+
+/* scroll reveals */
+.js .rv{opacity:0;transform:translateY(26px);transition:opacity .9s var(--ease),transform .9s var(--ease);transition-delay:var(--d,0s)}
+.js .rv.zoom{transform:translateY(18px) scale(.965)}
+.js .rv.in{opacity:1;transform:none}
+
+/* backdrop field behind a hero */
+.field{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;
+  -webkit-mask-image:radial-gradient(120% 90% at 50% 40%,#000 40%,transparent 85%);mask-image:radial-gradient(120% 90% at 50% 40%,#000 40%,transparent 85%)}
+.glow{position:absolute;pointer-events:none;border-radius:50%;filter:blur(60px);opacity:.28}
+
+/* cards that lift */
+.lift{transition:transform .35s var(--ease),box-shadow .35s var(--ease),border-color .35s}
+.lift:hover{transform:translateY(-4px);box-shadow:0 18px 40px -22px rgba(0,0,0,.35);border-color:var(--ac)}
+
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .js .rv,.js .rv.zoom{opacity:1;transform:none;transition:none}
+  .js .rise .w>span{transform:none;transition:none}
+  .grad{animation:none}
+  .lift,.lift:hover{transition:none;transform:none}
+}
+
+.intro.hero-s{position:relative;overflow:hidden;margin-top:calc(-1 * var(--topbar-h));padding:calc(var(--topbar-h) + 70px) 18px 64px;text-align:center;border-bottom:1px solid var(--bd)}
+.intro.hero-s::after{content:"";position:absolute;left:0;right:0;bottom:0;height:120px;background:linear-gradient(transparent,var(--bg));pointer-events:none}
+.intro.hero-s .ic{position:relative;z-index:1;max-width:860px;margin:0 auto}
+.intro.hero-s .eyebrow{display:inline-flex}
+.intro.hero-s h1{font-size:clamp(2.3rem,6.4vw,4.4rem);font-weight:720;letter-spacing:-.045em;line-height:1.04;margin:16px auto 18px;max-width:14em}
+.intro.hero-s p.lede{font-size:clamp(1.05rem,2vw,1.25rem);margin:0 auto 12px;max-width:36em}
+.intro.hero-s .glow.a{width:460px;height:460px;left:-140px;top:-120px;background:var(--g1)}
+.intro.hero-s .glow.b{width:420px;height:420px;right:-160px;bottom:-140px;background:var(--g2)}
+main{padding-top:10px}
+nav.toc{top:var(--topbar-h);z-index:20;background:color-mix(in srgb,var(--bg) 82%,transparent);-webkit-backdrop-filter:blur(14px);backdrop-filter:blur(14px);margin:0 -18px;padding:10px 18px}
+nav.toc a{transition:border-color .25s,background .25s,color .25s}
+nav.toc a.on{border-color:var(--ac);background:var(--acs);color:var(--tx)}
+section{margin:84px 0 8px}
+section>.kind{font:600 12.5px var(--mono);letter-spacing:.08em}
+section>h2{font-size:clamp(1.7rem,3.6vw,2.4rem);letter-spacing:-.035em;margin:8px 0 14px}
+.card,.say,.tbl,details,figure.dia,.code pre{border-radius:18px}
+.card{transition:transform .35s var(--ease),box-shadow .35s var(--ease),border-color .35s}
+.card:hover{transform:translateY(-3px);box-shadow:0 16px 36px -24px rgba(0,0,0,.35);border-color:var(--ac)}
+.btn{transition:transform .25s var(--ease),border-color .25s}.btn:hover{transform:translateY(-2px);border-color:var(--ac)}
+@media (prefers-reduced-motion:reduce){.card,.card:hover,.btn,.btn:hover{transition:none;transform:none}}
+
 .garden{margin:14px 0 0;background:var(--s1);border:1px solid var(--bd);border-radius:14px;overflow:hidden}
 .garden svg{display:block;width:100%;height:auto}
 .garden .gbar{display:flex;gap:6px;align-items:center;padding:8px;border-top:1px solid var(--bd);background:var(--s2);flex-wrap:wrap}
@@ -203,18 +289,15 @@ figure.dia{margin:14px -6px 0}
 </style>
 </head>
 <body>
-<main>
-<div class="site">
-  <a class="home" href="./"><svg class="neurons" viewBox="0 0 56 56" aria-hidden="true"><line x1="10" y1="14" x2="28" y2="28"/><line x1="28" y1="28" x2="46" y2="12"/><line x1="28" y1="28" x2="44" y2="44"/><line x1="28" y1="28" x2="12" y2="42"/><line x1="10" y1="14" x2="12" y2="42"/><circle cx="28" cy="28" r="5"/><circle cx="10" cy="14" r="3.5"/><circle cx="46" cy="12" r="3.5"/><circle cx="44" cy="44" r="3.5"/><circle cx="12" cy="42" r="3.5"/></svg><span>Engram</span></a>
-  <nav aria-label="Site"><a href="./">Charts</a><a href="guide.html" aria-current=page>Guide</a><a href="reference.html">Reference</a><a href="https://github.com/beelito/engram-mind">GitHub</a><button class="theme" id="theme" type="button">Dark</button></nav>
-</div>
+<div class="progress" aria-hidden="true"><i></i></div><header class="topbar"><div class="in"><a class="home" href="./"><svg class="neurons" viewBox="0 0 56 56" aria-hidden="true"><line x1="10" y1="14" x2="28" y2="28"/><line x1="28" y1="28" x2="46" y2="12"/><line x1="28" y1="28" x2="44" y2="44"/><line x1="28" y1="28" x2="12" y2="42"/><line x1="10" y1="14" x2="12" y2="42"/><circle cx="28" cy="28" r="5"/><circle cx="10" cy="14" r="3.5"/><circle cx="46" cy="12" r="3.5"/><circle cx="44" cy="44" r="3.5"/><circle cx="12" cy="42" r="3.5"/></svg><span>Engram</span></a><nav aria-label="Site"><a href="./">Overview</a><a href="guide.html" aria-current=page>Guide</a><a href="reference.html">Reference</a><a href="how-engram-works.html" class=opt>Animated tour</a><a href="https://github.com/beelito/engram-mind">GitHub</a><button class="theme" id="theme" type="button">Dark</button></nav></div></header>
 
-<header class="intro">
+<header class="intro hero-s"><span class="glow a"></span><span class="glow b"></span><canvas class="field" data-density="9000" data-max="60" aria-hidden="true"></canvas><div class="ic">
   <div class="eyebrow">Guide · Engram 0.12</div>
-  <h1>Give your AI a memory that works like yours</h1>
+  <h1 class="rise">Give your AI a memory that works like yours</h1>
   <p class="lede">A plain-words guide for people who build with AI and don't want to read source code. What Engram does, how to set it up in a few minutes, and what to say to your AI once it's in.</p>
   <p class="small muted">Want the internals instead? Read the <a href="reference.html">technical reference</a>.</p>
-</header>
+</div></header>
+<main>
 <nav class="toc" aria-label="On this page"><a href="#what">What it is</a><a href="#why">Why</a><a href="#setup">Set up</a><a href="#talk">What to say</a><a href="#how">How it thinks</a><a href="#extras">Extras</a><a href="#private">Your data</a><a href="#faq">FAQ</a><a href="#words">Words</a></nav>
 <section id="what"><div class="kind">The idea</div><h2>What Engram is</h2>
 <p>AI assistants forget everything when a chat ends. Engram is a long-term memory they can use across chats. Your AI saves short notes as it works (a decision, a rule, a bug it found), and the next time it starts, it reads back the ones that matter.</p>
@@ -226,7 +309,7 @@ figure.dia{margin:14px -6px 0}
   <div class="card"><h3>It costs fewer tokens</h3><p class="small">Instead of pasting old chats or whole files, the AI pulls in just the few notes it needs. On a public benchmark that was about 21 times fewer tokens than pasting the history.</p></div>
   <div class="card"><h3>It knows what changed</h3><p class="small">When a fact changes, the old version is kept in its history and marked outdated, so the AI doesn't mix old and new answers.</p></div>
 </div>
-<p class="small muted">The numbers are on the <a href="./">charts page</a>.</p>
+<p class="small muted">The numbers are on the <a href="./">home page</a>.</p>
 </section><section id="setup"><div class="kind">About 5 minutes</div><h2>Set it up</h2>
 <p>You need Python 3.10 or newer on the computer that runs your AI app. Check with <code>python3 --version</code> (on Windows, <code>python --version</code>). Then install Engram once:</p>
 <div class="code"><pre><code>pip install engram-mind</code></pre><button class="copy" type="button">Copy</button></div>
@@ -427,6 +510,106 @@ if(reduce){show(steps.length-1)}else{
   cap.querySelector('b').textContent='Watch a memory live';cap.querySelector('span').textContent='Press Play, or tap a number to jump to a step.';}
 }
 }
+
+document.querySelectorAll('main section').forEach(s=>[...s.children].forEach((c,k)=>{ c.classList.add('rv'); c.style.setProperty('--d',(Math.min(k,4)*0.06)+'s'); }));
+document.querySelectorAll('.intro .eyebrow,.intro .lede,.intro p.small').forEach((c,k)=>{ c.classList.add('rv'); c.style.setProperty('--d',(0.3+k*0.12)+'s'); });
+
+(function(){
+const root=document.documentElement, reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+/* progress bar and top bar border */
+const bar=document.querySelector('.progress i'), top=document.querySelector('.topbar');
+let tick=false;
+function onScroll(){ if(tick) return; tick=true; requestAnimationFrame(()=>{ tick=false;
+  const h=document.documentElement.scrollHeight-innerHeight, p=h>0?scrollY/h:0;
+  if(bar) bar.style.setProperty('--p',p.toFixed(4));
+  if(top) top.classList.toggle('scrolled',scrollY>8);
+  document.dispatchEvent(new CustomEvent('engram-scroll'));
+});}
+addEventListener('scroll',onScroll,{passive:true}); onScroll();
+
+/* split headline words */
+document.querySelectorAll('.rise').forEach(h=>{
+  let i=0; const out=[];
+  h.childNodes.forEach(n=>{
+    if(n.nodeType===3){ n.textContent.split(/(\s+)/).forEach(t=>{ if(!t) return;
+      if(/^\s+$/.test(t)){ out.push(document.createTextNode(' ')); return; }
+      const w=document.createElement('span'); w.className='w'; const s=document.createElement('span'); s.textContent=t; s.style.setProperty('--i',i++); w.appendChild(s); out.push(w); }); }
+    else if(n.nodeName==='BR'){ out.push(n.cloneNode()); }
+    else { const w=document.createElement('span'); w.className='w'; const s=document.createElement('span'); s.style.setProperty('--i',i++); s.appendChild(n.cloneNode(true)); w.appendChild(s); out.push(w); }
+  });
+  h.replaceChildren(...out);
+  requestAnimationFrame(()=>requestAnimationFrame(()=>h.classList.add('in')));
+});
+
+/* reveal on scroll, with a stagger inside groups */
+document.querySelectorAll('[data-stagger]').forEach(g=>{
+  [...g.children].forEach((c,k)=>{ c.classList.add('rv'); c.style.setProperty('--d',(Math.min(k,8)*0.08)+'s'); });
+});
+const io=new IntersectionObserver(es=>es.forEach(e=>{ if(e.isIntersecting){ e.target.classList.add('in'); e.target.dispatchEvent(new CustomEvent('reveal')); io.unobserve(e.target);} }),{threshold:.12,rootMargin:'0px 0px -6% 0px'});
+document.querySelectorAll('.rv').forEach(r=>io.observe(r));
+window.engramReveal=el=>{ el.classList.add('rv'); io.observe(el); };
+
+/* living memory field: notes drift, get recalled, light up their links, and fade */
+window.engramField=function(cv,opt){
+  opt=opt||{}; const ctx=cv.getContext('2d'); let W=0,H=0,N=[],E=[],P=[],raf=0,on=false,last=0,acc=0,col='#257de0',col2='#7c5cff',col3='#00a896';
+  const mouse={x:-1e4,y:-1e4};
+  function colors(){ const s=getComputedStyle(root); col=s.getPropertyValue('--g1').trim()||col; col2=s.getPropertyValue('--g2').trim()||col2; col3=s.getPropertyValue('--g3').trim()||col3; }
+  function seed(){
+    const dens=opt.density||16000, n=Math.max(14,Math.min(opt.max||80,Math.round(W*H/dens)));
+    N=[]; for(let i=0;i<n;i++) N.push({x:Math.random()*W,y:Math.random()*H,vx:(Math.random()-.5)*.12,vy:(Math.random()-.5)*.12,
+      s:Math.random()*.5,r:1.4+Math.random()*2.2,c:i%7===0?col2:(i%5===0?col3:col),pin:i%13===0});
+    E=[]; const seen=new Set();
+    N.forEach((a,i)=>{ const d=N.map((b,j)=>[j,(a.x-b.x)**2+(a.y-b.y)**2]).filter(q=>q[0]!==i).sort((p,q)=>p[1]-q[1]).slice(0,2);
+      d.forEach(([j])=>{ const k=i<j?i+'-'+j:j+'-'+i; if(!seen.has(k)){ seen.add(k); E.push({a:i,b:j,w:.2}); } }); });
+    P=[];
+  }
+  function size(){ const d=Math.min(2,devicePixelRatio||1); W=cv.clientWidth; H=cv.clientHeight; if(!W||!H) return;
+    cv.width=Math.round(W*d); cv.height=Math.round(H*d); ctx.setTransform(d,0,0,d,0,0); colors(); seed(); draw(); }
+  function recall(i){ const a=N[i]; a.s=1; E.forEach(e=>{ if(e.a===i||e.b===i){ e.w=Math.min(1,e.w+.25); P.push({e,from:i,t:0}); } }); }
+  function step(dt){
+    acc+=dt; if(acc>(opt.every||900)){ acc=0; recall(Math.floor(Math.random()*N.length)); }
+    N.forEach((a,i)=>{ a.x+=a.vx*dt*.06; a.y+=a.vy*dt*.06;
+      if(a.x<-10)a.x=W+10; if(a.x>W+10)a.x=-10; if(a.y<-10)a.y=H+10; if(a.y>H+10)a.y=-10;
+      const dx=a.x-mouse.x, dy=a.y-mouse.y; if(dx*dx+dy*dy<2600 && a.s<.7) recall(i);
+      if(!a.pin) a.s*=Math.pow(.99935,dt); else a.s=Math.max(a.s*Math.pow(.99935,dt),.55); });
+    E.forEach(e=>e.w=Math.max(.12,e.w*Math.pow(.9996,dt)));
+    P=P.filter(p=>{ p.t+=dt/900; if(p.t>=1){ const to=p.e.a===p.from?p.e.b:p.e.a; N[to].s=Math.min(1,N[to].s+.35); return false; } return true; });
+  }
+  function draw(){
+    ctx.clearRect(0,0,W,H); ctx.lineCap='round';
+    E.forEach(e=>{ const a=N[e.a],b=N[e.b], dx=a.x-b.x, dy=a.y-b.y; if(dx*dx+dy*dy>(opt.reach||48000)) return;
+      ctx.globalAlpha=.08+e.w*.32*Math.max(a.s,b.s); ctx.strokeStyle=col; ctx.lineWidth=.6+e.w*1.4;
+      ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke(); });
+    P.forEach(p=>{ const a=N[p.from], b=N[p.e.a===p.from?p.e.b:p.e.a], x=a.x+(b.x-a.x)*p.t, y=a.y+(b.y-a.y)*p.t;
+      ctx.globalAlpha=.9; ctx.fillStyle=col2; ctx.beginPath(); ctx.arc(x,y,2.2,0,6.283); ctx.fill(); });
+    N.forEach(a=>{ const r=a.r*(1+a.s*1.1);
+      if(a.s>.25){ ctx.globalAlpha=a.s*.16; ctx.fillStyle=a.c; ctx.beginPath(); ctx.arc(a.x,a.y,r*3.4,0,6.283); ctx.fill(); }
+      ctx.globalAlpha=.25+a.s*.75; ctx.fillStyle=a.c; ctx.beginPath(); ctx.arc(a.x,a.y,r,0,6.283); ctx.fill();
+      if(a.pin){ ctx.globalAlpha=.7; ctx.strokeStyle=a.c; ctx.lineWidth=1; ctx.beginPath(); ctx.arc(a.x,a.y,r+3.5,0,6.283); ctx.stroke(); } });
+    ctx.globalAlpha=1;
+  }
+  function loop(t){ if(!on) return; const dt=Math.min(64,t-(last||t)); last=t; step(dt); draw(); raf=requestAnimationFrame(loop); }
+  function start(){ if(on||reduce||document.hidden) return; on=true; last=0; raf=requestAnimationFrame(loop); }
+  function stop(){ on=false; cancelAnimationFrame(raf); }
+  new IntersectionObserver(es=>es.forEach(e=>e.isIntersecting?start():stop())).observe(cv);
+  document.addEventListener('visibilitychange',()=>document.hidden?stop():start());
+  let rw=innerWidth; addEventListener('resize',()=>{ if(Math.abs(innerWidth-rw)>30){ rw=innerWidth; size(); } });
+  const host=cv.parentElement;
+  host.addEventListener('pointermove',e=>{ const b=cv.getBoundingClientRect(); mouse.x=e.clientX-b.left; mouse.y=e.clientY-b.top; });
+  host.addEventListener('pointerleave',()=>{ mouse.x=mouse.y=-1e4; });
+  new MutationObserver(()=>{ colors(); N.forEach((a,i)=>a.c=i%7===0?col2:(i%5===0?col3:col)); draw(); }).observe(root,{attributes:true,attributeFilter:['data-theme']});
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{ colors(); N.forEach((a,i)=>a.c=i%7===0?col2:(i%5===0?col3:col)); draw(); });
+  size(); if(reduce){ N.forEach((a,i)=>{ a.s=i%3===0?.8:.25; }); draw(); }
+};
+document.querySelectorAll('canvas.field').forEach(c=>window.engramField(c,{density:+c.dataset.density||16000,max:+c.dataset.max||80}));
+})();
+
+(function(){
+const links=[...document.querySelectorAll('nav.toc a')], map=new Map(links.map(a=>[a.getAttribute('href').slice(1),a]));
+const io=new IntersectionObserver(es=>es.forEach(e=>{ if(!e.isIntersecting) return; const a=map.get(e.target.id); if(!a) return;
+  links.forEach(l=>l.classList.toggle('on',l===a)); const nav=a.parentElement; nav.scrollTo({left:a.offsetLeft-nav.clientWidth/2+a.clientWidth/2,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'}); }),{rootMargin:'-30% 0px -60% 0px'});
+document.querySelectorAll('main section[id]').forEach(s=>io.observe(s));
+})();
 </script>
 </body>
 </html>

@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Engram: long-term memory for AI agents, measured</title>
 <meta name="description" content="How Engram compares with the memory built into Claude Code, Codex and Antigravity, and with an agent searching an Obsidian vault, on public benchmarks.">
+<script>document.documentElement.classList.add('js')</script>
 <style>
 :root{
   color-scheme:light;
@@ -13,57 +14,140 @@
   --engram:#257de0; --vault:#00b894; --stock:#f47230; --ceiling:#9a9a9a; --chance:#b9b4a8;
   --accent:#257de0;
 }
-@media (prefers-color-scheme:dark){
-  :root{
-    color-scheme:dark;
-    --bg:#121212; --surface-1:#1b1b1b; --surface-2:#242424; --border:#333;
-    --text-primary:#efefef; --text-secondary:#a8a8a8; --text-muted:#7a7a7a;
-    --engram:#338ced; --vault:#00a888; --stock:#e76624; --ceiling:#8c8c8c; --chance:#5a5750;
-    --accent:#5aa2f2;
-  }
-}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){
+  color-scheme:dark;
+  --bg:#121212; --surface-1:#1b1b1b; --surface-2:#242424; --border:#333;
+  --text-primary:#efefef; --text-secondary:#a8a8a8; --text-muted:#7a7a7a;
+  --engram:#338ced; --vault:#00a888; --stock:#e76624; --ceiling:#8c8c8c; --chance:#5a5750;
+  --accent:#5aa2f2;}}
+:root[data-theme=dark]{
+  color-scheme:dark;
+  --bg:#121212; --surface-1:#1b1b1b; --surface-2:#242424; --border:#333;
+  --text-primary:#efefef; --text-secondary:#a8a8a8; --text-muted:#7a7a7a;
+  --engram:#338ced; --vault:#00a888; --stock:#e76624; --ceiling:#8c8c8c; --chance:#5a5750;
+  --accent:#5aa2f2;}
+:root{--s1:var(--surface-1);--s2:var(--surface-2);--bd:var(--border);--tx:var(--text-primary);--t2:var(--text-secondary);--ac:var(--accent)}
 *{box-sizing:border-box}
 html{-webkit-text-size-adjust:100%}
-body{margin:0;background:var(--bg);color:var(--text-primary);
-  font:16px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
-main{max-width:780px;margin:0 auto;padding:0 18px 80px}
+body{margin:0;background:var(--bg);color:var(--text-primary);font:16px/1.6 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
 a{color:var(--accent)}
-h1,h2,h3{line-height:1.2;margin:0}
-h2{font-size:1.45rem;margin:56px 0 8px}
-h3{font-size:1.05rem;margin:0 0 4px}
+h1,h2,h3{line-height:1.15;margin:0}
 p{margin:10px 0}
 .muted{color:var(--text-secondary)}
 .small{font-size:.86rem}
 code{font:.88em ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:var(--surface-2);padding:1px 5px;border-radius:4px}
-pre{background:var(--surface-2);padding:12px 14px;border-radius:10px;overflow-x:auto;font-size:.84rem;line-height:1.45}
+pre{background:var(--surface-2);padding:14px 16px;border-radius:14px;overflow-x:auto;font-size:.84rem;line-height:1.5;border:1px solid var(--border)}
 pre code{background:none;padding:0}
+.wide{max-width:1120px;margin:0 auto;padding:0 18px}
+.wrap{max-width:860px;margin:0 auto;padding:0 18px}
 
 /* hero */
-.hero{padding:54px 0 10px;position:relative}
-.brand{display:flex;align-items:center;gap:12px}
-.brand h1{font-size:2.3rem;letter-spacing:-.02em}
-.tag{font-size:1.15rem;color:var(--text-secondary);margin-top:6px;max-width:34em}
-.links{display:flex;flex-wrap:wrap;gap:10px;margin-top:18px}
-.btn{display:inline-flex;align-items:center;gap:6px;padding:9px 14px;border-radius:999px;
-  border:1px solid var(--border);background:var(--surface-1);color:var(--text-primary);text-decoration:none;font-size:.92rem}
+.hero{position:relative;min-height:min(92vh,860px);display:flex;align-items:center;overflow:hidden;margin-top:calc(-1 * var(--topbar-h));padding-top:var(--topbar-h)}
+.hero::after{content:"";position:absolute;left:0;right:0;bottom:0;height:180px;background:linear-gradient(transparent,var(--bg));pointer-events:none}
+.hero .glow.a{width:520px;height:520px;left:-120px;top:-80px;background:var(--g1)}
+.hero .glow.b{width:460px;height:460px;right:-140px;bottom:-60px;background:var(--g2)}
+.hero .copy{position:relative;z-index:1;text-align:center;max-width:920px;margin:0 auto;padding:56px 18px 72px}
+.hero h1{font-size:clamp(2.5rem,7.4vw,5.4rem);font-weight:720;letter-spacing:-.045em;line-height:1.02;margin:26px 0 22px}
+.hero .tag{font-size:clamp(1.05rem,2vw,1.28rem);color:var(--text-secondary);max-width:38em;margin:0 auto}
+.hero .cta{display:flex;flex-wrap:wrap;gap:10px;justify-content:center;margin-top:30px}
+.btn{display:inline-flex;align-items:center;gap:8px;min-height:48px;padding:0 22px;border-radius:999px;border:1px solid var(--border);
+  background:var(--surface-1);color:var(--text-primary);text-decoration:none;font-size:1rem;font-weight:550;transition:transform .25s var(--ease),border-color .25s,box-shadow .25s}
+.btn:hover{transform:translateY(-2px);border-color:var(--accent)}
 .btn.primary{background:var(--text-primary);color:var(--bg);border-color:var(--text-primary)}
-.neurons{width:56px;height:56px;flex:none}
-.neurons circle{fill:var(--engram)}
-.neurons line{stroke:var(--engram);stroke-width:1.6;stroke-dasharray:30;stroke-dashoffset:30;animation:fire 2.6s ease-in-out infinite}
-.neurons line:nth-child(2){animation-delay:.4s}.neurons line:nth-child(3){animation-delay:.8s}
-.neurons line:nth-child(4){animation-delay:1.2s}.neurons line:nth-child(5){animation-delay:1.6s}
-.neurons circle{animation:pulse 2.6s ease-in-out infinite;transform-origin:center;transform-box:fill-box}
-.neurons circle:nth-of-type(2){animation-delay:.4s}.neurons circle:nth-of-type(3){animation-delay:.8s}
-.neurons circle:nth-of-type(4){animation-delay:1.2s}
-@keyframes fire{0%{stroke-dashoffset:30;opacity:.25}40%{stroke-dashoffset:0;opacity:1}100%{stroke-dashoffset:-30;opacity:.25}}
-@keyframes pulse{0%,100%{transform:scale(1)}40%{transform:scale(1.35)}}
+.btn.primary:hover{box-shadow:0 10px 26px -12px var(--accent)}
+.btn .arr{transition:transform .25s var(--ease)}.btn:hover .arr{transform:translateX(3px)}
+.pip{display:inline-flex;align-items:center;gap:4px;min-height:48px;padding:0 6px 0 18px;border-radius:999px;border:1px dashed var(--border);background:color-mix(in srgb,var(--surface-1) 70%,transparent)}
+.pip code{background:none;padding:0;font-size:.92rem}
+.pip button{min-height:38px;padding:0 14px;border-radius:999px;border:0;background:var(--surface-2);color:var(--text-primary);font:inherit;font-size:.86rem;cursor:pointer}
+.cue{position:absolute;left:50%;bottom:22px;transform:translateX(-50%);z-index:1;display:flex;flex-direction:column;align-items:center;gap:6px;font-size:.78rem;color:var(--text-muted);text-decoration:none}
+.cue i{width:1px;height:38px;background:linear-gradient(var(--text-muted),transparent);transform-origin:top;animation:cue 2.2s var(--ease) infinite}
+@keyframes cue{0%{transform:scaleY(0)}50%{transform:scaleY(1)}100%{transform:scaleY(1);opacity:0}}
 
-.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin:28px 0 6px}
-.stat{background:var(--surface-1);border:1px solid var(--border);border-radius:14px;padding:14px}
-.stat .n{font-size:1.9rem;font-weight:650;letter-spacing:-.02em;font-variant-numeric:tabular-nums}
-.stat .l{font-size:.84rem;color:var(--text-secondary);line-height:1.35}
-@media (max-width:560px){.stats{grid-template-columns:1fr}.stat{display:flex;gap:14px;align-items:baseline}.stat .n{min-width:4.2em}}
+/* stats band */
+.band{padding:34px 0 30px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:28px;text-align:center}
+.stat .n{font-size:clamp(2.8rem,6.6vw,4.6rem);font-weight:720;letter-spacing:-.04em;line-height:1;font-variant-numeric:tabular-nums}
+.stat .l{font-size:.95rem;color:var(--text-secondary);line-height:1.45;max-width:19em;margin:12px auto 0}
+.band .note{text-align:center;max-width:46em;margin:26px auto 0}
+@media (max-width:640px){.stats{grid-template-columns:1fr;gap:30px}}
 
+/* chapter headings */
+.chapter{padding:120px 0 10px;text-align:center}
+.chapter h2{font-size:clamp(2.1rem,5.4vw,3.6rem);font-weight:700;letter-spacing:-.04em;margin:14px auto 14px;max-width:16em}
+.chapter p{font-size:1.12rem;color:var(--text-secondary);max-width:38em;margin:0 auto}
+
+/* sticky story */
+.story-grid{display:grid;grid-template-columns:1.05fr 1fr;gap:56px;align-items:start;margin-top:40px}
+.stage-wrap{position:sticky;top:calc(var(--topbar-h) + 6vh);}
+.stage{background:var(--surface-1);border:1px solid var(--border);border-radius:28px;padding:12px;position:relative;overflow:hidden;box-shadow:0 30px 60px -40px rgba(0,0,0,.35)}
+.stage svg{display:block;width:100%;height:auto}
+.stage .scap{display:flex;justify-content:space-between;align-items:center;padding:6px 10px 4px;font:12px ui-monospace,Menlo,monospace;color:var(--text-secondary)}
+.stage .dots{display:flex;gap:6px}.stage .dots i{width:7px;height:7px;border-radius:50%;background:var(--border);transition:background .4s,transform .4s var(--ease)}
+.stage .dots i.on{background:var(--accent);transform:scale(1.35)}
+.steps{list-style:none;margin:0;padding:0}
+.st{min-height:62vh;display:flex;flex-direction:column;justify-content:center;opacity:.28;transition:opacity .5s var(--ease)}
+.st.on{opacity:1}
+.st .num{font:600 13px ui-monospace,Menlo,monospace;color:var(--accent);letter-spacing:.06em}
+.st h3{font-size:clamp(1.6rem,3vw,2.2rem);letter-spacing:-.03em;margin:8px 0 10px}
+.st p{font-size:1.08rem;color:var(--text-secondary);max-width:28em;margin:0}
+.st:first-child{min-height:44vh}.st:last-child{min-height:56vh}
+@media (max-width:820px){
+  .story-grid{grid-template-columns:1fr;gap:0}
+  .stage-wrap{top:var(--topbar-h);z-index:2;background:linear-gradient(var(--bg) 88%,transparent);padding:8px 0 14px}
+  .stage{border-radius:20px;max-width:520px;margin:0 auto}
+  .st{min-height:56vh;justify-content:flex-start;padding-top:4vh}.st:first-child{min-height:50vh}
+}
+/* the stage drawing */
+.stage .e{stroke:var(--border);stroke-width:1.5}
+.stage .n circle{fill:var(--accent)}
+.stage .n{transform-box:fill-box;transform-origin:center;transition:transform .8s var(--ease),opacity .8s var(--ease)}
+.stage .n .halo{fill:var(--accent);opacity:0;transition:opacity .8s}
+.stage .lbl{font:12px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;fill:var(--text-secondary)}
+.stage .new{opacity:0;transform:scale(.2)}
+.stage .ring{fill:none;stroke:var(--accent);stroke-width:1.5;opacity:0;transform-box:fill-box;transform-origin:center}
+.stage.s1 .new{opacity:1;transform:none}
+.stage[data-step="1"] .ring{animation:ripple 1.8s var(--ease) infinite}
+@keyframes ripple{0%{opacity:.7;transform:scale(1)}100%{opacity:0;transform:scale(3.2)}}
+.stage .newlbl{opacity:0;transition:opacity .6s .3s}.stage.s1 .newlbl{opacity:1}
+.stage .q{opacity:0;transition:opacity .6s}
+.stage .qbox{fill:none;stroke:var(--g2);stroke-width:1.5}
+.stage .beam{stroke:var(--g2);stroke-width:2;fill:none;stroke-dasharray:5 7;opacity:0;transition:opacity .5s}
+.stage[data-step="2"] .q,.stage[data-step="2"] .beam{opacity:1}
+.stage[data-step="2"] .beam{animation:march 1s linear infinite}
+@keyframes march{to{stroke-dashoffset:-24}}
+.stage.s2 .hot{transform:scale(1.55)}
+.stage.s2 .hot .halo{opacity:.18}
+.stage.s3 .cold{opacity:.16;transform:scale(.72)}
+.stage .pin{fill:none;stroke:var(--g3);stroke-width:2;opacity:0;transition:opacity .6s}
+.stage.s3 .pin,.stage.s3 .pinlbl{opacity:1}
+.stage .pinlbl{opacity:0;transition:opacity .6s;fill:var(--g3)}
+.stage .lnk{stroke:var(--g2);stroke-width:3.5;stroke-linecap:round;fill:none;stroke-dasharray:1;stroke-dashoffset:1;transition:stroke-dashoffset 1.1s var(--ease)}
+.stage.s4 .lnk{stroke-dashoffset:0}
+.stage .ver{opacity:0;transition:transform .8s var(--ease),opacity .6s}
+.stage .ver rect{fill:var(--surface-1);stroke:var(--border);stroke-width:1.5}
+.stage .ver text{font:11.5px ui-monospace,Menlo,monospace;fill:var(--text-secondary)}
+.stage .ver.v3 rect{stroke:var(--accent)}.stage .ver.v3 text{fill:var(--text-primary)}
+.stage.s5 .ver{opacity:1}
+.stage.s5 .ver.v1{transform:translate(12px,-24px)}.stage.s5 .ver.v2{transform:translate(6px,-12px)}
+.stage .verlbl{opacity:0;transition:opacity .6s .4s}.stage.s5 .verlbl{opacity:1}
+
+/* feature grid */
+.feats{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:44px}
+@media (max-width:860px){.feats{grid-template-columns:1fr 1fr}}
+@media (max-width:560px){.feats{grid-template-columns:1fr}}
+.feat{background:var(--surface-1);border:1px solid var(--border);border-radius:24px;padding:22px 22px 20px}
+.feat svg{width:44px;height:44px;display:block;margin-bottom:14px}
+.feat svg *{fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.feat svg .f{fill:var(--accent);stroke:none}
+.js .feat svg .d{stroke-dasharray:120;stroke-dashoffset:120;transition:stroke-dashoffset 1.3s var(--ease) .25s}
+.js .feat.in svg .d{stroke-dashoffset:0}
+.feat h3{font-size:1.14rem;letter-spacing:-.01em;margin:0 0 6px}
+.feat p{margin:0;color:var(--text-secondary);font-size:.96rem;line-height:1.5}
+
+/* benchmark sections */
+.bench section{padding-top:84px}
+.bench section h2{font-size:clamp(1.7rem,3.8vw,2.5rem);letter-spacing:-.035em;margin:10px 0 12px}
+.bench section>p{font-size:1.04rem}
 /* cards and charts */
 .card{background:var(--surface-1);border:1px solid var(--border);border-radius:16px;padding:18px 18px 12px;margin:16px 0}
 .legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:.86rem;color:var(--text-secondary);margin:6px 0 4px}
@@ -107,72 +191,222 @@ th{color:var(--text-secondary);font-weight:600}
 .lane .pkts i{position:absolute;top:9px;width:16px;height:16px;border-radius:4px;opacity:0;animation:move 3.2s linear infinite}
 @keyframes move{0%{left:-20px;opacity:0}10%{opacity:1}90%{opacity:1}100%{left:100%;opacity:0}}
 
-.weak li{margin:6px 0}
-.reveal{opacity:0;transform:translateY(14px);transition:opacity .7s,transform .7s}
-.reveal.in{opacity:1;transform:none}
+
+.card{border-radius:24px;padding:22px 22px 14px;margin:20px 0}
+.tool{border-radius:20px;padding:18px}
+.tool b{display:inline;font-size:inherit;margin:0}.tool>b:first-child{display:block;font-size:1.05rem;margin-bottom:6px}
+.lane{border-radius:20px;padding:16px}
+.weak{padding-left:1.1em}.weak li{margin:10px 0}
+/* before and after tiles */
+.ba{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:20px 0 6px}
+@media (max-width:640px){.ba{grid-template-columns:1fr}}
+.batile{background:var(--surface-1);border:1px solid var(--border);border-radius:20px;padding:18px}
+.bk{font-size:.86rem;color:var(--text-secondary)}
+.bnum{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:6px 0 12px}
+.bnum .was{color:var(--text-muted);text-decoration:line-through;font-size:.95rem}
+.bnum .now{font-size:1.9rem;font-weight:720;letter-spacing:-.03em}
+.bbar{display:grid;gap:5px}
+.bbar i{display:block;height:7px;border-radius:4px;width:0;transition:width 1.4s var(--ease) .2s}
+.bbar i.old{background:var(--ceiling)}.bbar i.new{background:var(--engram)}
+.batile.in .bbar i{width:var(--w)}
+
+/* docs cards */
+.docgrid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-top:40px;text-align:left}
+@media (max-width:640px){.docgrid{grid-template-columns:1fr}}
+.doccard{position:relative;display:flex;flex-direction:column;gap:8px;text-decoration:none;color:var(--text-primary);padding:28px;border-radius:28px;
+  background:var(--surface-1);border:1px solid var(--border);overflow:hidden;min-height:220px}
+.doccard b{font-size:1.5rem;letter-spacing:-.025em;line-height:1.2}
+.doccard .go{margin-top:auto;display:inline-flex;align-items:center;gap:8px;color:var(--accent);font-weight:600}
+.doccard .go .arr{transition:transform .3s var(--ease)}.doccard:hover .go .arr{transform:translateX(5px)}
+.doccard::after{content:"";position:absolute;right:-60px;top:-60px;width:180px;height:180px;border-radius:50%;
+  background:radial-gradient(var(--g2),transparent 70%);opacity:.18;transition:transform .6s var(--ease),opacity .6s}
+.doccard:hover::after{transform:scale(1.4);opacity:.3}
+.doccard.ref::after{background:radial-gradient(var(--g3),transparent 70%)}
+
+/* closing */
+.closing{position:relative;overflow:hidden;margin-top:120px;padding:110px 0 100px;text-align:center;border-top:1px solid var(--border)}
+.closing h2{position:relative;font-size:clamp(2.1rem,5.6vw,3.8rem);letter-spacing:-.045em;font-weight:720;margin:0 auto 22px;max-width:14em}
+.closing .cta{position:relative;display:flex;flex-wrap:wrap;gap:10px;justify-content:center}
+footer{max-width:860px;margin:0 auto;padding:26px 18px 40px;font-size:.84rem;color:var(--text-secondary)}
 @media (prefers-reduced-motion:reduce){
-  *{animation:none!important;transition:none!important}
-  .reveal{opacity:1;transform:none}
+  .cue i,.stage[data-step="1"] .ring,.stage[data-step="2"] .beam{animation:none}
+  .stage *,.st,.bbar i,.btn,.doccard::after{transition:none!important}
+  .js .feat svg .d{stroke-dashoffset:0;transition:none}
 }
-footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
-.docgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-.doccard{display:flex;flex-direction:column;gap:4px;text-decoration:none;color:var(--text-primary);padding:16px;margin:0}
-.doccard:hover{border-color:var(--accent)}
-.doccard b{font-size:1.08rem}
-.doccard .dk{font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--accent);text-transform:uppercase;letter-spacing:.06em}
-@media (max-width:560px){.docgrid{grid-template-columns:1fr}}
+
+:root{--ease:cubic-bezier(.2,.75,.1,1);--g1:#257de0;--g2:#7c5cff;--g3:#00a896;--topbar-h:58px}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--g1:#5aa2f2;--g2:#a48bff;--g3:#2fd1b6}}
+:root[data-theme=dark]{--g1:#5aa2f2;--g2:#a48bff;--g3:#2fd1b6}
+html{scroll-behavior:smooth;scroll-padding-top:calc(var(--topbar-h) + 52px)}
+body{overflow-x:hidden}
+
+/* top bar */
+.progress{position:fixed;top:0;left:0;right:0;height:3px;z-index:40;pointer-events:none}
+.progress i{display:block;height:100%;transform-origin:0 50%;transform:scaleX(var(--p,0));
+  background:linear-gradient(90deg,var(--g1),var(--g2),var(--g3))}
+.topbar{position:sticky;top:0;z-index:30;border-bottom:1px solid transparent;transition:border-color .3s,background .3s;
+  background:color-mix(in srgb,var(--bg) 80%,transparent);-webkit-backdrop-filter:saturate(1.6) blur(16px);backdrop-filter:saturate(1.6) blur(16px)}
+.topbar.scrolled{border-bottom-color:var(--bd)}
+.topbar .in{max-width:1120px;margin:0 auto;padding:0 18px;height:var(--topbar-h);display:flex;align-items:center;gap:10px}
+.topbar .home{display:flex;align-items:center;gap:9px;color:var(--tx);text-decoration:none;font-weight:680;font-size:18px;letter-spacing:-.01em}
+.topbar nav{display:flex;gap:2px;margin-left:auto;align-items:center}
+.topbar nav a{position:relative;display:inline-flex;align-items:center;min-height:40px;padding:0 12px;border-radius:999px;color:var(--t2);text-decoration:none;font-size:14.5px;transition:color .2s,background .2s}
+.topbar nav a:hover{color:var(--tx);background:var(--s2)}
+.topbar nav a[aria-current=page]{color:var(--tx);background:var(--s2);font-weight:600}
+.topbar .theme{min-height:40px;min-width:40px;margin-left:6px;border:1px solid var(--bd);background:var(--s1);color:var(--tx);border-radius:999px;font:14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;padding:0 14px;cursor:pointer}
+.topbar .neurons{width:30px;height:30px}
+@media (max-width:640px){.topbar .in{padding:0 10px;gap:4px}.topbar .home span{display:none}
+  .topbar nav a{padding:0 9px;font-size:13.5px}.topbar .theme{padding:0 10px;font-size:13.5px;margin-left:2px}.topbar nav a.opt{display:none}}
+
+/* type */
+.eyebrow{display:inline-flex;align-items:center;gap:8px;font:600 12.5px/1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+  text-transform:uppercase;letter-spacing:.08em;color:var(--ac)}
+.eyebrow.pill{padding:8px 14px;border:1px solid var(--bd);border-radius:999px;background:var(--s1);color:var(--tx);text-decoration:none;
+  text-transform:none;letter-spacing:0;font:500 14px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;transition:border-color .25s,transform .25s var(--ease)}
+.eyebrow.pill:hover{border-color:var(--ac);transform:translateY(-1px)}
+.eyebrow.pill .new{font:700 11px/1 ui-monospace,Menlo,monospace;letter-spacing:.06em;text-transform:uppercase;color:#fff;background:var(--ac);border-radius:999px;padding:5px 8px}
+.eyebrow.pill .arr{transition:transform .25s var(--ease)}
+.eyebrow.pill:hover .arr{transform:translateX(3px)}
+.grad{background:linear-gradient(90deg,var(--g1),var(--g2),var(--g3),var(--g1));background-size:300% 100%;
+  -webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent;animation:sheen 9s linear infinite}
+@keyframes sheen{to{background-position:300% 0}}
+
+/* headline words rise in */
+.rise .w{display:inline-block;overflow:hidden;vertical-align:top;padding-bottom:.1em;margin-bottom:-.1em}
+.js .rise .w>span{display:inline-block;transform:translateY(108%);transition:transform 1s var(--ease);transition-delay:calc(var(--i,0)*65ms + 80ms)}
+.js .rise.in .w>span{transform:none}
+
+/* scroll reveals */
+.js .rv{opacity:0;transform:translateY(26px);transition:opacity .9s var(--ease),transform .9s var(--ease);transition-delay:var(--d,0s)}
+.js .rv.zoom{transform:translateY(18px) scale(.965)}
+.js .rv.in{opacity:1;transform:none}
+
+/* backdrop field behind a hero */
+.field{position:absolute;inset:0;width:100%;height:100%;display:block;pointer-events:none;
+  -webkit-mask-image:radial-gradient(120% 90% at 50% 40%,#000 40%,transparent 85%);mask-image:radial-gradient(120% 90% at 50% 40%,#000 40%,transparent 85%)}
+.glow{position:absolute;pointer-events:none;border-radius:50%;filter:blur(60px);opacity:.28}
+
+/* cards that lift */
+.lift{transition:transform .35s var(--ease),box-shadow .35s var(--ease),border-color .35s}
+.lift:hover{transform:translateY(-4px);box-shadow:0 18px 40px -22px rgba(0,0,0,.35);border-color:var(--ac)}
+
+@media (prefers-reduced-motion:reduce){
+  html{scroll-behavior:auto}
+  .js .rv,.js .rv.zoom{opacity:1;transform:none;transition:none}
+  .js .rise .w>span{transform:none;transition:none}
+  .grad{animation:none}
+  .lift,.lift:hover{transition:none;transform:none}
+}
 </style>
 </head>
 <body>
 <div class="tip" id="tip" role="tooltip"></div>
-<main>
+<div class="progress" aria-hidden="true"><i></i></div><header class="topbar"><div class="in"><a class="home" href="./"><svg class="neurons" viewBox="0 0 56 56" aria-hidden="true"><line x1="10" y1="14" x2="28" y2="28"/><line x1="28" y1="28" x2="46" y2="12"/><line x1="28" y1="28" x2="44" y2="44"/><line x1="28" y1="28" x2="12" y2="42"/><line x1="10" y1="14" x2="12" y2="42"/><circle cx="28" cy="28" r="5"/><circle cx="10" cy="14" r="3.5"/><circle cx="46" cy="12" r="3.5"/><circle cx="44" cy="44" r="3.5"/><circle cx="12" cy="42" r="3.5"/></svg><span>Engram</span></a><nav aria-label="Site"><a href="./" aria-current=page>Overview</a><a href="guide.html">Guide</a><a href="reference.html">Reference</a><a href="how-engram-works.html" class=opt>Animated tour</a><a href="https://github.com/beelito/engram-mind">GitHub</a><button class="theme" id="theme" type="button">Dark</button></nav></div></header>
 
 <header class="hero">
-  <div class="brand">
-    <svg class="neurons" viewBox="0 0 56 56" aria-hidden="true">
-      <line x1="10" y1="14" x2="28" y2="28"/><line x1="28" y1="28" x2="46" y2="12"/>
-      <line x1="28" y1="28" x2="44" y2="44"/><line x1="28" y1="28" x2="12" y2="42"/><line x1="10" y1="14" x2="12" y2="42"/>
-      <circle cx="28" cy="28" r="5"/><circle cx="10" cy="14" r="3.5"/><circle cx="46" cy="12" r="3.5"/>
-      <circle cx="44" cy="44" r="3.5"/><circle cx="12" cy="42" r="3.5"/>
-    </svg>
-    <h1>Engram</h1>
+  <span class="glow a"></span><span class="glow b"></span>
+  <canvas class="field" data-density="14000" data-max="90" aria-hidden="true"></canvas>
+  <div class="copy">
+    <a class="eyebrow pill rv" href="#million"><span class="new">New</span>Engram 0.12: lean at a million notes <span class="arr">&rarr;</span></a>
+    <h1 class="rise">Memory for AI agents that works like a <span class="grad">brain</span></h1>
+    <p class="tag rv" style="--d:.35s">Memories get stronger when they are used, fade when they are not, link to each other and keep their full history. Local, no API key, one Python package.</p>
+    <div class="cta rv" style="--d:.5s">
+      <a class="btn primary" href="guide.html#setup">Get started <span class="arr">&rarr;</span></a>
+      <a class="btn" href="https://github.com/beelito/engram-mind">View on GitHub</a>
+      <span class="pip"><code>pip install engram-mind</code><button type="button">Copy</button></span>
+    </div>
   </div>
-  <p class="tag">Long-term memory for AI agents that works like a brain: memories get stronger when used, fade when not, link to each other, and keep their full history. Local, no API key, one Python package.</p>
-  <div class="links">
-    <a class="btn primary" href="https://github.com/beelito/engram-mind">View on GitHub</a>
-    <a class="btn" href="how-engram-works.html">How it works, animated</a>
-    <a class="btn" href="guide.html">Guide</a>
-    <a class="btn" href="reference.html">Technical reference</a>
-    <span class="btn"><code>pip install engram-mind</code></span>
-  </div>
-
-  <div class="stats reveal">
-    <div class="stat"><div class="n" data-count="80" data-suffix="%">0%</div><div class="l">of answers put in front of the model by Engram, using about <b>6,000 tokens</b></div></div>
-    <div class="stat"><div class="n" data-count="21" data-suffix="×">0×</div><div class="l">fewer tokens than pasting the whole chat history (about <b>125,000 tokens</b>)</div></div>
-    <div class="stat"><div class="n" data-count="13" data-prefix="+" data-suffix=" pts">0</div><div class="l">more answers in view than an agent searching a notes folder, with about half the tokens</div></div>
-  </div>
-  <p class="small muted">All on LongMemEval, a public benchmark of 470 questions over about 50 past chat sessions each. The other methods are our own reproductions of how those tools remember, not the tools themselves. Details and caveats are below.</p>
+  <a class="cue" href="#numbers"><span>Scroll</span><i></i></a>
 </header>
 
-<section>
-  <h2 class="reveal">How each tool remembers today</h2>
-  <p class="reveal">Claude Code, Codex and Antigravity all work the same basic way. A small file is loaded when a session starts, and the agent opens more files with its normal file tools when it thinks it needs them. Many people point those agents at an Obsidian vault for the same reason.</p>
-  <div class="tools reveal">
-    <div class="tool"><b>Claude Code</b>
+<section class="band" id="numbers">
+  <div class="wide">
+    <div class="stats" data-stagger>
+      <div class="stat"><div class="n grad" data-count="80" data-suffix="%">80%</div><div class="l">of answers put in front of the model by Engram, using about <b>6,000 tokens</b></div></div>
+      <div class="stat"><div class="n grad" data-count="21" data-suffix="×">21×</div><div class="l">fewer tokens than pasting the whole chat history (about <b>125,000 tokens</b>)</div></div>
+      <div class="stat"><div class="n grad" data-count="13" data-prefix="+" data-suffix=" pts">+13 pts</div><div class="l">more answers in view than an agent searching a notes folder, with about half the tokens</div></div>
+    </div>
+    <p class="small muted note rv">All on LongMemEval, a public benchmark of 470 questions over about 50 past chat sessions each. The other methods are our own reproductions of how those tools remember, not the tools themselves. Details and caveats are below.</p>
+  </div>
+</section>
+
+<section class="wide" id="how">
+  <div class="chapter">
+    <div class="eyebrow rv">How it remembers</div>
+    <h2 class="rv">Five habits borrowed from the brain</h2>
+    <p class="rv">Scroll through what happens to a note, from the moment your AI saves it. Or watch the <a href="how-engram-works.html">full animated tour</a>.</p>
+  </div>
+  <div class="story-grid">
+    <div class="stage-wrap"><div class="stage" id="stage" data-step="1">
+<svg viewBox="0 0 400 300" role="img" aria-label="A drawing of notes in memory that changes with each step">
+  <g class="edges">
+    <line class="e" x1="70" y1="80" x2="160" y2="56"/><line class="e" x1="160" y1="56" x2="250" y2="92"/>
+    <line class="e" x1="250" y1="92" x2="336" y2="62"/><line class="e" x1="70" y1="80" x2="96" y2="184"/>
+    <line class="e" x1="96" y1="184" x2="196" y2="160"/><line class="e" x1="196" y1="160" x2="250" y2="92"/>
+    <line class="e" x1="196" y1="160" x2="300" y2="196"/><line class="e" x1="300" y1="196" x2="336" y2="62"/>
+    <line class="e" x1="96" y1="184" x2="150" y2="252"/><line class="e" x1="150" y1="252" x2="196" y2="160"/>
+  </g>
+  <path class="lnk" pathLength="1" d="M160 56 L196 160"/><path class="lnk" pathLength="1" d="M196 160 L248 236"/><path class="lnk" pathLength="1" d="M160 56 Q236 116 248 236"/>
+  <g class="q"><rect class="qbox" x="14" y="258" width="128" height="28" rx="14"/>
+    <text class="lbl" x="78" y="276" text-anchor="middle">what did we pick?</text></g>
+  <path class="beam" d="M120 258 Q130 140 160 60"/><path class="beam" d="M132 258 Q170 200 196 164"/><path class="beam" d="M142 272 Q200 270 244 240"/>
+  <g class="n cold"><circle class="halo" cx="70" cy="80" r="16"/><circle cx="70" cy="80" r="7"/></g>
+  <g class="n hot"><circle class="halo" cx="160" cy="56" r="16"/><circle cx="160" cy="56" r="7"/></g>
+  <g class="n cold"><circle class="halo" cx="250" cy="92" r="16"/><circle cx="250" cy="92" r="7"/></g>
+  <g class="n keep"><circle class="halo" cx="336" cy="62" r="16"/><circle cx="336" cy="62" r="7"/></g>
+  <circle class="pin" cx="336" cy="62" r="13"/><text class="lbl pinlbl" x="336" y="36" text-anchor="middle">pinned</text>
+  <g class="n cold"><circle class="halo" cx="96" cy="184" r="16"/><circle cx="96" cy="184" r="7"/></g>
+  <g class="n hot"><circle class="halo" cx="196" cy="160" r="16"/><circle cx="196" cy="160" r="7"/></g>
+  <g class="n cold"><circle class="halo" cx="300" cy="196" r="16"/><circle cx="300" cy="196" r="7"/></g>
+  <g class="n cold"><circle class="halo" cx="150" cy="252" r="16"/><circle cx="150" cy="252" r="7"/></g>
+  <g class="ver v1"><rect x="290" y="226" width="88" height="38" rx="9"/><text x="301" y="249">v1</text></g>
+  <g class="ver v2"><rect x="290" y="226" width="88" height="38" rx="9"/><text x="301" y="249">v2</text></g>
+  <g class="ver v3"><rect x="290" y="226" width="88" height="38" rx="9"/><text x="301" y="249">v3 now</text></g>
+  <text class="lbl verlbl" x="334" y="290" text-anchor="middle">every change kept</text>
+  <circle class="ring" cx="248" cy="236" r="9"/>
+  <g class="n hot new"><circle class="halo" cx="248" cy="236" r="16"/><circle cx="248" cy="236" r="8"/></g>
+  <text class="lbl newlbl" x="248" y="214" text-anchor="middle">new note</text>
+</svg>
+      <div class="scap"><span id="scap">1 / 5</span><span class="dots"><i></i><i></i><i></i><i></i><i></i></span></div></div></div>
+    <ol class="steps"><li class="st" data-step="1"><span class="num">01</span><h3>Remember</h3><p>Tell your AI a fact, a decision or a preference and it becomes a note, with a time, a kind and its words. Saying the same thing again makes that note stronger instead of adding a copy.</p></li><li class="st" data-step="2"><span class="num">02</span><h3>Recall</h3><p>Ask a question and Engram scores every note on how well its words fit, and its meaning too if you turn that on. Recent, strong notes win close calls, and each note it hands back gets a little stronger.</p></li><li class="st" data-step="3"><span class="num">03</span><h3>Fade</h3><p>A note's strength halves for every 30 days it goes unused, so stale facts sink in the ranking. Nothing is deleted, and pinned notes never fade.</p></li><li class="st" data-step="4"><span class="num">04</span><h3>Link</h3><p>Notes that come up together get linked. Next time, asking about one brings its neighbours along.</p></li><li class="st" data-step="5"><span class="num">05</span><h3>Keep history</h3><p>Change a fact and the old wording is kept. You can ask what was true on a past day, or what changed since you last looked.</p></li></ol>
+  </div>
+</section>
+
+<section class="wide" id="inside">
+  <div class="chapter" style="padding-top:60px">
+    <div class="eyebrow rv">What's inside</div>
+    <h2 class="rv">Small enough to read, ready for real work</h2>
+  </div>
+  <div class="feats" data-stagger><div class="feat lift"><svg viewBox="0 0 44 44" aria-hidden="true"><rect class="d" x="8" y="10" width="28" height="20" rx="3"/><path class="d" d="M16 36h12M22 30v6"/></svg><h3>Runs on your machine</h3><p>One Python package. No server to host, no API key, no account. Your memory is a file on your disk.</p></div><div class="feat lift"><svg viewBox="0 0 44 44" aria-hidden="true"><circle class="f" cx="10" cy="22" r="3.5"/><circle class="f" cx="34" cy="10" r="3.5"/><circle class="f" cx="34" cy="34" r="3.5"/><path class="d" d="M13 21 31 11M13 23l18 10"/></svg><h3>Twenty MCP tools</h3><p>Remember, recall, pin, plan and more, for Claude Code, Codex, Antigravity or any app that speaks MCP. A Claude Code plugin sets it up.</p></div><div class="feat lift"><svg viewBox="0 0 44 44" aria-hidden="true"><path class="d" d="M22 38V24M14 10h16M16 10l-2 12h16l-2-12"/></svg><h3>Pins that never fade</h3><p>Pin the rules and preferences that must always stay at full strength. The briefing lists them first.</p></div><div class="feat lift"><svg viewBox="0 0 44 44" aria-hidden="true"><circle class="d" cx="12" cy="10" r="4"/><circle class="d" cx="12" cy="34" r="4"/><circle class="d" cx="32" cy="18" r="4"/><path class="d" d="M12 14v16M32 22c0 6-8 6-16 10"/></svg><h3>Plans you can merge or drop</h3><p>Try a change on a branch of memory, look at the difference, then merge it in or throw it away.</p></div><div class="feat lift"><svg viewBox="0 0 44 44" aria-hidden="true"><path class="d" d="M30 30a12 12 0 1 1-9-21 10 10 0 0 0 9 21z"/><path class="d" d="M30 8h6l-6 7h6"/></svg><h3>A sleep pass</h3><p>A tidy-up pass for repeats and related notes. It shows you a preview before it changes anything.</p></div><div class="feat lift"><svg viewBox="0 0 44 44" aria-hidden="true"><circle class="d" cx="19" cy="19" r="10"/><path class="d" d="M27 27l9 9M14 19h10M19 14v10"/></svg><h3>Meaning search</h3><p>An optional small local model finds notes that say the same thing in other words.</p></div><div class="feat lift"><svg viewBox="0 0 44 44" aria-hidden="true"><circle class="d" cx="22" cy="22" r="14"/><path class="d" d="M22 13v9l6 4"/></svg><h3>Time travel</h3><p>Ask what was true on a past day, or what changed since you last looked. Every wording stays in history.</p></div><div class="feat lift"><svg viewBox="0 0 44 44" aria-hidden="true"><path class="d" d="M6 22s6-11 16-11 16 11 16 11-6 11-16 11S6 22 6 22z"/><circle class="d" cx="22" cy="22" r="5"/></svg><h3>See and export it</h3><p>Browse a store in your browser with engram-view, or export the whole thing to Markdown.</p></div><div class="feat lift"><svg viewBox="0 0 44 44" aria-hidden="true"><path class="d" d="M8 34h28M12 34V24M20 34V16M28 34V8"/></svg><h3>Fine at a million notes</h3><p>A million-note store opens in about 0.2 s, and meaning search fits in about 0.5 GB of memory.</p></div></div>
+</section>
+
+<div class="wrap">
+  <div class="chapter">
+    <div class="eyebrow rv">Measured</div>
+    <h2 class="rv">How it compares</h2>
+    <p class="rv">Engram against the memory built into today's coding agents, and against an agent searching a notes folder, on public benchmarks and a real project.</p>
+  </div>
+  <div class="bench">
+<section id="landscape">
+  <div class="eyebrow rv">The landscape</div>
+  <h2 class="rv">How each tool remembers today</h2>
+  <p class="rv">Claude Code, Codex and Antigravity all work the same basic way. A small file is loaded when a session starts, and the agent opens more files with its normal file tools when it thinks it needs them. Many people point those agents at an Obsidian vault for the same reason.</p>
+  <div class="tools" data-stagger>
+    <div class="tool lift"><b>Claude Code</b>
       CLAUDE.md is loaded every session. Auto memory loads the first <b>200 lines or 25 KB</b> of MEMORY.md, an index, and reads topic files on demand.
       <div class="budget"><i data-w="78"></i></div><span class="small muted">25 KB at start</span>
       <div class="small"><a href="https://code.claude.com/docs/en/memory">Claude Code docs</a></div></div>
-    <div class="tool"><b>Codex</b>
+    <div class="tool lift"><b>Codex</b>
       AGENTS.md files are joined up to <b>32 KiB</b> at start. Generated memories add a summary that is cut to fit, and the agent greps the rest when it needs more.
       <div class="budget"><i data-w="100"></i></div><span class="small muted">32 KiB at start</span>
       <div class="small"><a href="https://learn.chatgpt.com/docs/agent-configuration/agents-md">AGENTS.md docs</a> · <a href="https://learn.chatgpt.com/docs/customization/memories">memories docs</a></div></div>
-    <div class="tool"><b>Antigravity</b>
+    <div class="tool lift"><b>Antigravity</b>
       Always-on rules and AGENTS.md are injected every turn, up to <b>24 KB a file</b> and 20,000 tokens in all. Other rules show only a description until the agent reads them.
       <div class="budget"><i data-w="75"></i></div><span class="small muted">24 KB per file at start</span>
       <div class="small"><a href="https://antigravity.google/docs/rules">Antigravity rules docs</a></div></div>
   </div>
 
-  <div class="flow reveal" aria-label="The three approaches measured">
+  <div class="flow" data-stagger aria-label="The three approaches measured">
     <div class="lane"><h3><span class="sw" style="background:var(--stock)"></span>Stock memory</h3>
       An index file loads at start; the agent picks topic files from it and reads them whole.
       <div class="pkts"><i style="background:var(--stock)"></i><i style="background:var(--stock);animation-delay:1.6s"></i></div>
@@ -188,10 +422,11 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
   </div>
 </section>
 
-<section>
-  <h2 class="reveal">More answers, fewer tokens</h2>
-  <p class="reveal">Each line shows one approach given more room: reading 1, 3 or 5 files, or recalling 10, 20 or 40 Engram notes. Up and to the left is better. "In view" means every part of the history that holds the answer reached the model.</p>
-  <div class="card reveal">
+<section id="tokens">
+  <div class="eyebrow rv">LongMemEval benchmark</div>
+  <h2 class="rv">More answers, fewer tokens</h2>
+  <p class="rv">Each line shows one approach given more room: reading 1, 3 or 5 files, or recalling 10, 20 or 40 Engram notes. Up and to the left is better. "In view" means every part of the history that holds the answer reached the model.</p>
+  <div class="card rv zoom">
     <div class="legend">
       <span><i class="sw line" style="background:var(--engram)"></i>Engram</span>
       <span><i class="sw line" style="background:var(--vault)"></i>Agent + vault (grep, read files)</span>
@@ -201,13 +436,14 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
     <svg class="chart" id="curve" viewBox="0 0 640 360" role="img" aria-label="Answers in view against tokens for each approach"></svg>
     <details><summary>Show the numbers</summary><div class="scroll"><table id="curveTable"></table></div></details>
   </div>
-  <p class="small muted reveal">LongMemEval-S, 470 questions. Tokens are characters ÷ 4, median per question. Having the answer in view is not the same as answering it: the LongMemEval paper found that chat assistants and long-context models lose about 30% accuracy over long histories even when everything is there.</p>
+  <p class="small muted rv">LongMemEval-S, 470 questions. Tokens are characters ÷ 4, median per question. Having the answer in view is not the same as answering it: the LongMemEval paper found that chat assistants and long-context models lose about 30% accuracy over long histories even when everything is there.</p>
 </section>
 
-<section>
-  <h2 class="reveal">Where it does well, and where it doesn't</h2>
-  <p class="reveal">At the middle setting (3 files or 20 notes), by question type. Engram is strongest on single facts and on facts that were updated. Questions that need several sessions, and questions about the user's preferences, are its weak spots, as they are for everything else here.</p>
-  <div class="card reveal">
+<section id="by-type">
+  <div class="eyebrow rv">By question type</div>
+  <h2 class="rv">Where it does well, and where it doesn't</h2>
+  <p class="rv">At the middle setting (3 files or 20 notes), by question type. Engram is strongest on single facts and on facts that were updated. Questions that need several sessions, and questions about the user's preferences, are its weak spots, as they are for everything else here.</p>
+  <div class="card rv zoom">
     <div class="legend">
       <span><i class="sw" style="background:var(--engram)"></i>Engram, 20 notes</span>
       <span><i class="sw" style="background:var(--vault)"></i>Agent + vault, 3 files</span>
@@ -218,10 +454,11 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
   </div>
 </section>
 
-<section>
-  <h2 class="reveal">On a real project's notes</h2>
-  <p class="reveal">A real Obsidian vault of 3,109 Markdown files with 143 commits of history, about 47,000 Engram notes. The same 30 questions about facts as they stand now went to Engram and to an agent that greps the folder and reads whole files. The vault is private, so the questions are not published.</p>
-  <div class="card reveal">
+<section id="vault">
+  <div class="eyebrow rv">A real vault</div>
+  <h2 class="rv">On a real project's notes</h2>
+  <p class="rv">A real Obsidian vault of 3,109 Markdown files with 143 commits of history, about 47,000 Engram notes. The same 30 questions about facts as they stand now went to Engram and to an agent that greps the folder and reads whole files. The vault is private, so the questions are not published.</p>
+  <div class="card rv zoom">
     <h3>Tokens the model had to read</h3>
     <svg class="chart" id="vaultTok" viewBox="0 0 640 170" role="img" aria-label="Tokens read on the real vault"></svg>
     <h3 style="margin-top:14px">Questions with the answer in view (out of 30)</h3>
@@ -230,46 +467,61 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
   </div>
 </section>
 
-<section>
-  <h2 class="reveal">With prompt caching counted</h2>
-  <p class="reveal">The token counts above treat every token as full price. Anthropic's prompt caching changes the bill: when a request starts the same way as an earlier one, that shared start is read from the cache at 0.05&times; the input price on Claude Opus and Sonnet 5.5 (0.1&times; on other models), and new text is written to the cache at 1.25&times;. The cache only matches from the start of the prompt, so a file read again later in a conversation is new text, not a cache hit. We replayed what each method read on the vault through those prices.</p>
-  <div class="card reveal">
+<section id="cost">
+  <div class="eyebrow rv">What it costs</div>
+  <h2 class="rv">With prompt caching counted</h2>
+  <p class="rv">The token counts above treat every token as full price. Anthropic's prompt caching changes the bill: when a request starts the same way as an earlier one, that shared start is read from the cache at 0.05&times; the input price on Claude Opus and Sonnet 5.5 (0.1&times; on other models), and new text is written to the cache at 1.25&times;. The cache only matches from the start of the prompt, so a file read again later in a conversation is new text, not a cache hit. We replayed what each method read on the vault through those prices.</p>
+  <div class="card rv zoom">
     <h3>How many times Engram's cost the file-reading agent pays</h3>
     <svg class="chart" id="cacheRatio" viewBox="0 0 640 260" role="img" aria-label="Cost of the file-reading agent divided by Engram's, in five setups"></svg>
     <p class="small muted">Memory's share of the input bill per question, sessions of 10 questions, each followed by 4 work steps, a 20,000-token system prompt. The first bar against Engram's default (8 notes), the second against Engram's top 40, which gets as many of today's facts right as the agent does.</p>
     <details><summary>Show the numbers (US dollars per 1,000 questions, Claude Sonnet 5.5)</summary><div class="scroll"><table id="cacheTable"></table></div></details>
   </div>
-  <p class="reveal">Caching shrinks the gap most when the agent never reads a file twice, or when the files it needs sit at the same spot at the start of every request: here one notes file came back in 35 of 42 questions. Even then the agent paid about 10&times; Engram's default and 2.6 to 4&times; Engram's top 40. When the agent reads files again, as it does when each question searches afresh, the gap stays around 34&times;, and ten questions push the conversation past a 200,000-token window. On LongMemEval, where each question has its own history, the agent's cost goes from 2.7&times; Engram's without caching to 1.9&times; with it, and the whole history from 11.5&times; to 16.8&times;, or 3.2&times; if the same history is still cached from the last session.</p>
+  <p class="rv">Caching shrinks the gap most when the agent never reads a file twice, or when the files it needs sit at the same spot at the start of every request: here one notes file came back in 35 of 42 questions. Even then the agent paid about 10&times; Engram's default and 2.6 to 4&times; Engram's top 40. When the agent reads files again, as it does when each question searches afresh, the gap stays around 34&times;, and ten questions push the conversation past a 200,000-token window. On LongMemEval, where each question has its own history, the agent's cost goes from 2.7&times; Engram's without caching to 1.9&times; with it, and the whole history from 11.5&times; to 16.8&times;, or 3.2&times; if the same history is still cached from the last session.</p>
 </section>
 
-<section>
-  <h2 class="reveal">Finding the right sessions</h2>
-  <p class="reveal">The standard LongMemEval retrieval score: are all the sessions that hold the answer in the top 5? One note per session.</p>
-  <div class="card reveal">
+<section id="retrieval">
+  <div class="eyebrow rv">Retrieval</div>
+  <h2 class="rv">Finding the right sessions</h2>
+  <p class="rv">The standard LongMemEval retrieval score: are all the sessions that hold the answer in the top 5? One note per session.</p>
+  <div class="card rv zoom">
     <svg class="chart" id="sessions" viewBox="0 0 640 170" role="img" aria-label="All answer sessions in the top 5"></svg>
     <p class="small muted">BM25 published by the agentmemory project (October 2026), run on the same 470 questions.</p>
   </div>
 </section>
 
-<section>
-  <h2 class="reveal">Pushing recall higher</h2>
-  <p class="reveal">New in 0.11. Every setting was tuned on half the questions and scored once on the other 247, so the gains are not tuned to the test. Here each user message is one note.</p>
-  <div class="card reveal">
+<section id="recall">
+  <div class="eyebrow rv">New in 0.11</div>
+  <h2 class="rv">Pushing recall higher</h2>
+  <p class="rv">New in 0.11. Every setting was tuned on half the questions and scored once on the other 247, so the gains are not tuned to the test. Here each user message is one note.</p>
+  <div class="card rv zoom">
     <svg class="chart" id="push" viewBox="0 0 640 210" role="img" aria-label="All answer sessions in the top 5 on the held-out half"></svg>
     <p class="small muted">Meaning search uses a small local model (bge-small) and adds under 0.1 s a recall. The reranker (bge-reranker-v2-m3, int8, about 570 MB) rereads the top 30 next to the question and adds about 5 s on 4 CPU cores, so it is off unless you turn it on. Both return the same number of notes, so the model reads no extra tokens.</p>
     <details><summary>Show the numbers</summary><div class="scroll"><table id="pushTable"></table></div></details>
   </div>
-  <p class="reveal">Notes are kept in the order they were written, so a time span is found by binary search before anything is scored. Asking for one week on 48,000 notes spread over three years:</p>
-  <div class="card reveal">
+  <p class="rv">Notes are kept in the order they were written, so a time span is found by binary search before anything is scored. Asking for one week on 48,000 notes spread over three years:</p>
+  <div class="card rv zoom">
     <svg class="chart" id="span" viewBox="0 0 640 170" role="img" aria-label="Milliseconds per recall"></svg>
     <p class="small muted">Recalling 500 and then filtering by date was slowest and still missed 63% of the right notes in the span. The binary search finds all of them.</p>
   </div>
 </section>
 
-<section>
-  <h2 class="reveal">At a million notes</h2>
-  <p class="reveal">New in 0.12. With meaning search on, a large memory now keeps only a one-bit gist of each note's vector in RAM. The full vectors stay on disk, grouped by topic, and a recall reads only the rows it needs. Same store of 1,000,000 notes, before and after:</p>
-  <div class="card reveal">
+<section id="million">
+  <div class="eyebrow rv">New in 0.12</div>
+  <h2 class="rv">At a million notes</h2>
+  <p class="rv">New in 0.12. With meaning search on, a large memory now keeps only a one-bit gist of each note's vector in RAM. The full vectors stay on disk, grouped by topic, and a recall reads only the rows it needs. Same store of 1,000,000 notes, before and after:</p>
+  <div class="ba" data-stagger>
+    <div class="batile lift"><div class="bk">Memory in use</div>
+      <div class="bnum"><span class="was">2,024 MB</span><span class="now grad" data-count="524" data-suffix=" MB">524 MB</span></div>
+      <div class="bbar"><i class="old" style="--w:100%"></i><i class="new" style="--w:25.9%"></i></div></div>
+    <div class="batile lift"><div class="bk">First recall</div>
+      <div class="bnum"><span class="was">5.1 s</span><span class="now grad">1.05 s</span></div>
+      <div class="bbar"><i class="old" style="--w:100%"></i><i class="new" style="--w:20.6%"></i></div></div>
+    <div class="batile lift"><div class="bk">Right note found, top 5</div>
+      <div class="bnum"><span class="was">165 of 165</span><span class="now grad">165 of 165</span></div>
+      <div class="bbar"><i class="old" style="--w:100%"></i><i class="new" style="--w:100%"></i></div></div>
+  </div>
+  <div class="card rv zoom">
     <div class="scroll"><table>
       <tr><th></th><th>0.11</th><th>0.12</th></tr>
       <tr><td>Memory in use</td><td>2,024 MB</td><td>524 MB</td></tr>
@@ -283,18 +535,20 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
   </div>
 </section>
 
-<section>
-  <h2 class="reveal">AI companions: the open problem</h2>
-  <p class="reveal">PersonaMem is a public test of long, personal chats (dating, therapy, family, music) where the user's tastes change over time. Each question offers four replies, and only one fits who the user is now. Here no language model is used at all: the reply whose words Engram's memory backs up best is picked.</p>
-  <div class="card reveal">
+<section id="companions">
+  <div class="eyebrow rv">Open problem</div>
+  <h2 class="rv">AI companions: the open problem</h2>
+  <p class="rv">PersonaMem is a public test of long, personal chats (dating, therapy, family, music) where the user's tastes change over time. Each question offers four replies, and only one fits who the user is now. Here no language model is used at all: the reply whose words Engram's memory backs up best is picked.</p>
+  <div class="card rv zoom">
     <svg class="chart" id="persona" viewBox="0 0 640 210" role="img" aria-label="PersonaMem right picks"></svg>
     <p class="small muted">Memory alone gets close to frontier models reading the whole chat. But when the user changed their mind, Engram picks the current preference only 30% of the time, barely above chance. Telling the newest preference from an old one is the next thing to fix.</p>
   </div>
 </section>
 
-<section>
-  <h2 class="reveal">Weak spots, plainly</h2>
-  <ul class="weak reveal">
+<section id="weak">
+  <div class="eyebrow rv">Honest limits</div>
+  <h2 class="rv">Weak spots, plainly</h2>
+  <ul class="weak" data-stagger>
     <li><b>Changed preferences.</b> Near chance on PersonaMem when the user changed their mind; 53% of preference questions in view on LongMemEval.</li>
     <li><b>Answers spread over several sessions.</b> 63% fully in view, against 98% for single-session facts.</li>
     <li><b>Facts that changed many times</b> in a real vault: reading whole files found 9 of 12, Engram 5.</li>
@@ -303,9 +557,10 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
   </ul>
 </section>
 
-<section>
-  <h2 class="reveal">How this was measured</h2>
-  <div class="reveal">
+<section id="method">
+  <div class="eyebrow rv">Method</div>
+  <h2 class="rv">How this was measured</h2>
+  <div class="rv">
   <p>No language model was called. Each method chooses the text a model would see, and we check whether the turns LongMemEval marks as holding the answer are in it. That makes the runs cheap and repeatable, but it measures retrieval, not final answers.</p>
   <p>The stock memory and vault methods are our reproductions of what the docs describe, not the products. The stock index has one line per session (its date and 15 most distinctive words, standing in for a title the agent would write), and the agent reads the sessions whose lines best match the question. The vault agent greps every keyword in the question and reads the files that match the most. A real agent writes better titles and can search again, so treat these as reasonable baselines, not exact scores for those products. With about 50 sessions the index fits every tool's start-up budget, so Claude Code, Codex and Antigravity behave the same here; the budgets start to matter past about 200 memories.</p>
   <p>Run it yourself:</p>
@@ -320,21 +575,129 @@ python benchmarks/public/personamem.py questions_32k.csv shared_contexts_32k.jso
   </div>
 </section>
 
-<section id="docs">
-  <h2 class="reveal">Read the docs</h2>
-  <p class="muted">Two ways in, depending on how deep you want to go.</p>
-  <div class="docgrid">
-    <a class="card doccard reveal" href="guide.html"><span class="dk">Guide</span><b>Engram in plain words</b><span class="muted small">What it does, how to set it up in a few minutes, and what to say to your AI. No code reading needed.</span></a>
-    <a class="card doccard reveal" href="reference.html"><span class="dk">Technical reference</span><b>How Engram works inside</b><span class="muted small">UML diagrams, the file format, ranking and fading math, the Python API, MCP tools and performance.</span></a>
+
   </div>
+
+  <section id="docs" class="chapter" style="padding-top:110px">
+    <div class="eyebrow rv">Docs</div>
+    <h2 class="rv">Two ways in</h2>
+    <p class="rv">Pick the one that fits how deep you want to go.</p>
+    <div class="docgrid" data-stagger>
+      <a class="doccard lift" href="guide.html"><span class="eyebrow">Guide</span><b>Engram in plain words</b><span class="muted">What it does, how to set it up in a few minutes, and what to say to your AI. No code reading needed.</span><span class="go">Read the guide <span class="arr">&rarr;</span></span></a>
+      <a class="doccard ref lift" href="reference.html"><span class="eyebrow">Technical reference</span><b>How Engram works inside</b><span class="muted">UML diagrams, the file format, ranking and fading math, the Python API, MCP tools and performance.</span><span class="go">Open the reference <span class="arr">&rarr;</span></span></a>
+    </div>
+  </section>
+</div>
+
+<section class="closing">
+  <canvas class="field" data-density="20000" data-max="50" aria-hidden="true"></canvas>
+  <h2 class="rv">Give your agent a memory that <span class="grad">lasts</span></h2>
+  <div class="cta rv" style="--d:.15s"><span class="pip"><code>pip install engram-mind</code><button type="button">Copy</button></span><a class="btn primary" href="guide.html#setup">Get started <span class="arr">&rarr;</span></a></div>
 </section>
 
-<footer>
-  Engram is MIT licensed. Benchmarks: LongMemEval (Wu et al., 2024, MIT) and PersonaMem (Jiang et al., 2025, MIT). Claude Code, Codex, Antigravity and Obsidian are trademarks of their owners; this page is not affiliated with them.
-</footer>
-</main>
+<footer>Engram is MIT licensed. Benchmarks: LongMemEval (Wu et al., 2024, MIT) and PersonaMem (Jiang et al., 2025, MIT). Claude Code, Codex, Antigravity and Obsidian are trademarks of their owners; this page is not affiliated with them.</footer>
 
 <script>
+
+(function(){
+const root=document.documentElement, tb=document.getElementById('theme'); if(!tb) return;
+function cur(){return root.dataset.theme||(matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light')}
+function lab(){tb.textContent=cur()==='dark'?'Light':'Dark'}
+tb.addEventListener('click',()=>{root.dataset.theme=cur()==='dark'?'light':'dark';lab();document.dispatchEvent(new CustomEvent('engram-theme'))});lab();
+})();
+
+
+(function(){
+const root=document.documentElement, reduce=matchMedia('(prefers-reduced-motion: reduce)').matches;
+/* progress bar and top bar border */
+const bar=document.querySelector('.progress i'), top=document.querySelector('.topbar');
+let tick=false;
+function onScroll(){ if(tick) return; tick=true; requestAnimationFrame(()=>{ tick=false;
+  const h=document.documentElement.scrollHeight-innerHeight, p=h>0?scrollY/h:0;
+  if(bar) bar.style.setProperty('--p',p.toFixed(4));
+  if(top) top.classList.toggle('scrolled',scrollY>8);
+  document.dispatchEvent(new CustomEvent('engram-scroll'));
+});}
+addEventListener('scroll',onScroll,{passive:true}); onScroll();
+
+/* split headline words */
+document.querySelectorAll('.rise').forEach(h=>{
+  let i=0; const out=[];
+  h.childNodes.forEach(n=>{
+    if(n.nodeType===3){ n.textContent.split(/(\s+)/).forEach(t=>{ if(!t) return;
+      if(/^\s+$/.test(t)){ out.push(document.createTextNode(' ')); return; }
+      const w=document.createElement('span'); w.className='w'; const s=document.createElement('span'); s.textContent=t; s.style.setProperty('--i',i++); w.appendChild(s); out.push(w); }); }
+    else if(n.nodeName==='BR'){ out.push(n.cloneNode()); }
+    else { const w=document.createElement('span'); w.className='w'; const s=document.createElement('span'); s.style.setProperty('--i',i++); s.appendChild(n.cloneNode(true)); w.appendChild(s); out.push(w); }
+  });
+  h.replaceChildren(...out);
+  requestAnimationFrame(()=>requestAnimationFrame(()=>h.classList.add('in')));
+});
+
+/* reveal on scroll, with a stagger inside groups */
+document.querySelectorAll('[data-stagger]').forEach(g=>{
+  [...g.children].forEach((c,k)=>{ c.classList.add('rv'); c.style.setProperty('--d',(Math.min(k,8)*0.08)+'s'); });
+});
+const io=new IntersectionObserver(es=>es.forEach(e=>{ if(e.isIntersecting){ e.target.classList.add('in'); e.target.dispatchEvent(new CustomEvent('reveal')); io.unobserve(e.target);} }),{threshold:.12,rootMargin:'0px 0px -6% 0px'});
+document.querySelectorAll('.rv').forEach(r=>io.observe(r));
+window.engramReveal=el=>{ el.classList.add('rv'); io.observe(el); };
+
+/* living memory field: notes drift, get recalled, light up their links, and fade */
+window.engramField=function(cv,opt){
+  opt=opt||{}; const ctx=cv.getContext('2d'); let W=0,H=0,N=[],E=[],P=[],raf=0,on=false,last=0,acc=0,col='#257de0',col2='#7c5cff',col3='#00a896';
+  const mouse={x:-1e4,y:-1e4};
+  function colors(){ const s=getComputedStyle(root); col=s.getPropertyValue('--g1').trim()||col; col2=s.getPropertyValue('--g2').trim()||col2; col3=s.getPropertyValue('--g3').trim()||col3; }
+  function seed(){
+    const dens=opt.density||16000, n=Math.max(14,Math.min(opt.max||80,Math.round(W*H/dens)));
+    N=[]; for(let i=0;i<n;i++) N.push({x:Math.random()*W,y:Math.random()*H,vx:(Math.random()-.5)*.12,vy:(Math.random()-.5)*.12,
+      s:Math.random()*.5,r:1.4+Math.random()*2.2,c:i%7===0?col2:(i%5===0?col3:col),pin:i%13===0});
+    E=[]; const seen=new Set();
+    N.forEach((a,i)=>{ const d=N.map((b,j)=>[j,(a.x-b.x)**2+(a.y-b.y)**2]).filter(q=>q[0]!==i).sort((p,q)=>p[1]-q[1]).slice(0,2);
+      d.forEach(([j])=>{ const k=i<j?i+'-'+j:j+'-'+i; if(!seen.has(k)){ seen.add(k); E.push({a:i,b:j,w:.2}); } }); });
+    P=[];
+  }
+  function size(){ const d=Math.min(2,devicePixelRatio||1); W=cv.clientWidth; H=cv.clientHeight; if(!W||!H) return;
+    cv.width=Math.round(W*d); cv.height=Math.round(H*d); ctx.setTransform(d,0,0,d,0,0); colors(); seed(); draw(); }
+  function recall(i){ const a=N[i]; a.s=1; E.forEach(e=>{ if(e.a===i||e.b===i){ e.w=Math.min(1,e.w+.25); P.push({e,from:i,t:0}); } }); }
+  function step(dt){
+    acc+=dt; if(acc>(opt.every||900)){ acc=0; recall(Math.floor(Math.random()*N.length)); }
+    N.forEach((a,i)=>{ a.x+=a.vx*dt*.06; a.y+=a.vy*dt*.06;
+      if(a.x<-10)a.x=W+10; if(a.x>W+10)a.x=-10; if(a.y<-10)a.y=H+10; if(a.y>H+10)a.y=-10;
+      const dx=a.x-mouse.x, dy=a.y-mouse.y; if(dx*dx+dy*dy<2600 && a.s<.7) recall(i);
+      if(!a.pin) a.s*=Math.pow(.99935,dt); else a.s=Math.max(a.s*Math.pow(.99935,dt),.55); });
+    E.forEach(e=>e.w=Math.max(.12,e.w*Math.pow(.9996,dt)));
+    P=P.filter(p=>{ p.t+=dt/900; if(p.t>=1){ const to=p.e.a===p.from?p.e.b:p.e.a; N[to].s=Math.min(1,N[to].s+.35); return false; } return true; });
+  }
+  function draw(){
+    ctx.clearRect(0,0,W,H); ctx.lineCap='round';
+    E.forEach(e=>{ const a=N[e.a],b=N[e.b], dx=a.x-b.x, dy=a.y-b.y; if(dx*dx+dy*dy>(opt.reach||48000)) return;
+      ctx.globalAlpha=.08+e.w*.32*Math.max(a.s,b.s); ctx.strokeStyle=col; ctx.lineWidth=.6+e.w*1.4;
+      ctx.beginPath(); ctx.moveTo(a.x,a.y); ctx.lineTo(b.x,b.y); ctx.stroke(); });
+    P.forEach(p=>{ const a=N[p.from], b=N[p.e.a===p.from?p.e.b:p.e.a], x=a.x+(b.x-a.x)*p.t, y=a.y+(b.y-a.y)*p.t;
+      ctx.globalAlpha=.9; ctx.fillStyle=col2; ctx.beginPath(); ctx.arc(x,y,2.2,0,6.283); ctx.fill(); });
+    N.forEach(a=>{ const r=a.r*(1+a.s*1.1);
+      if(a.s>.25){ ctx.globalAlpha=a.s*.16; ctx.fillStyle=a.c; ctx.beginPath(); ctx.arc(a.x,a.y,r*3.4,0,6.283); ctx.fill(); }
+      ctx.globalAlpha=.25+a.s*.75; ctx.fillStyle=a.c; ctx.beginPath(); ctx.arc(a.x,a.y,r,0,6.283); ctx.fill();
+      if(a.pin){ ctx.globalAlpha=.7; ctx.strokeStyle=a.c; ctx.lineWidth=1; ctx.beginPath(); ctx.arc(a.x,a.y,r+3.5,0,6.283); ctx.stroke(); } });
+    ctx.globalAlpha=1;
+  }
+  function loop(t){ if(!on) return; const dt=Math.min(64,t-(last||t)); last=t; step(dt); draw(); raf=requestAnimationFrame(loop); }
+  function start(){ if(on||reduce||document.hidden) return; on=true; last=0; raf=requestAnimationFrame(loop); }
+  function stop(){ on=false; cancelAnimationFrame(raf); }
+  new IntersectionObserver(es=>es.forEach(e=>e.isIntersecting?start():stop())).observe(cv);
+  document.addEventListener('visibilitychange',()=>document.hidden?stop():start());
+  let rw=innerWidth; addEventListener('resize',()=>{ if(Math.abs(innerWidth-rw)>30){ rw=innerWidth; size(); } });
+  const host=cv.parentElement;
+  host.addEventListener('pointermove',e=>{ const b=cv.getBoundingClientRect(); mouse.x=e.clientX-b.left; mouse.y=e.clientY-b.top; });
+  host.addEventListener('pointerleave',()=>{ mouse.x=mouse.y=-1e4; });
+  new MutationObserver(()=>{ colors(); N.forEach((a,i)=>a.c=i%7===0?col2:(i%5===0?col3:col)); draw(); }).observe(root,{attributes:true,attributeFilter:['data-theme']});
+  matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>{ colors(); N.forEach((a,i)=>a.c=i%7===0?col2:(i%5===0?col3:col)); draw(); });
+  size(); if(reduce){ N.forEach((a,i)=>{ a.s=i%3===0?.8:.25; }); draw(); }
+};
+document.querySelectorAll('canvas.field').forEach(c=>window.engramField(c,{density:+c.dataset.density||16000,max:+c.dataset.max||80}));
+})();
+
+
 const D = {
   curve: {
     engram: [[2804,72.3,"10 notes"],[5938,80.2,"20 notes"],[11956,85.1,"40 notes"]],
@@ -503,14 +866,37 @@ function build(){
   document.getElementById("pushTable").innerHTML = "<tr><th>Question type</th><th>Words only</th><th>+ meaning</th><th>+ reranker</th></tr>" +
     D.pushTypes.map(r => "<tr>" + r.map(c => `<td>${c}</td>`).join("") + "</tr>").join("");
   hbars("persona", D.persona.map((r,i)=>[r[0],r[1],i===0?"--engram":i===3?"--chance":"--ceiling"]), {max:100, left:200, fmt:v=>(v===50?"about ":"")+v+"%"});
-  document.querySelectorAll(".reveal.in").forEach(animateIn);
+  document.querySelectorAll(".rv.in").forEach(animateIn);
 }
 build();
-const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { e.target.classList.add("in"); animateIn(e.target); io.unobserve(e.target); } }), {threshold:.18});
-document.querySelectorAll(".reveal").forEach(r => io.observe(r));
+document.querySelectorAll(".rv").forEach(r => r.addEventListener("reveal", () => animateIn(r)));
+document.addEventListener("engram-theme", build);
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", build);
 let lastW = innerWidth; addEventListener("resize", () => { if (Math.abs(innerWidth - lastW) > 40) { lastW = innerWidth; build(); } });
 document.addEventListener("scroll", hideTip, {passive:true});
+
+
+(function(){
+const stage=document.getElementById('stage'), dots=[...document.querySelectorAll('.stage .dots i')], cap=document.getElementById('scap');
+const steps=[...document.querySelectorAll('.st')], names=steps.map(s=>s.querySelector('h3').textContent);
+function set(n){ stage.dataset.step=n; for(let i=1;i<=5;i++) stage.classList.toggle('s'+i,i<=n);
+  steps.forEach((s,i)=>s.classList.toggle('on',i===n-1)); dots.forEach((d,i)=>d.classList.toggle('on',i===n-1));
+  cap.textContent=n+' / 5 · '+names[n-1]; }
+const io=new IntersectionObserver(es=>es.forEach(e=>{ if(e.isIntersecting) set(+e.target.dataset.step); }),{rootMargin:'-45% 0px -50% 0px'});
+steps.forEach(s=>io.observe(s)); set(1);
+})();
+(function(){
+const c=document.querySelector('.hero .copy'); if(!c||matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+document.addEventListener('engram-scroll',()=>{ const y=Math.min(scrollY,900);
+  c.style.transform='translateY('+(y*0.22).toFixed(1)+'px)'; c.style.opacity=Math.max(0,1-y/650).toFixed(3); });
+})();
+(function(){
+const b=document.querySelectorAll('.pip button');
+b.forEach(btn=>btn.addEventListener('click',async()=>{ const t=btn.parentElement.querySelector('code').textContent;
+  try{ await navigator.clipboard.writeText(t); btn.textContent='Copied'; }catch(e){ btn.textContent='Select it'; }
+  setTimeout(()=>btn.textContent='Copy',1600); }));
+})();
+
 </script>
 </body>
 </html>
