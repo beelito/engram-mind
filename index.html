@@ -260,6 +260,23 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
 </section>
 
 <section>
+  <h2 class="reveal">At a million notes</h2>
+  <p class="reveal">New in 0.12. With meaning search on, a large memory now keeps only a one-bit gist of each note's vector in RAM. The full vectors stay on disk, grouped by topic, and a recall reads only the rows it needs. Same store of 1,000,000 notes, before and after:</p>
+  <div class="card reveal">
+    <div class="scroll"><table>
+      <tr><th></th><th>0.11</th><th>0.12</th></tr>
+      <tr><td>Memory in use</td><td>2,024 MB</td><td>524 MB</td></tr>
+      <tr><td>Peak memory</td><td>2,710 MB</td><td>1,251 MB</td></tr>
+      <tr><td>First recall</td><td>5.1 s</td><td>1.05 s</td></tr>
+      <tr><td>Typical recall</td><td>64 ms</td><td>63 ms</td></tr>
+      <tr><td>Recall within a 30-day span</td><td>45 ms</td><td>18.5 ms</td></tr>
+      <tr><td>Right note found (top 5, of 165)</td><td>165</td><td>165</td></tr>
+    </table></div>
+    <p class="small muted">Synthetic notes with a fast stand-in embedder, on a 4-core cloud machine. The vectors file grows about 6% (780 to 829 MB). Each project learns which topics it uses, and those are read ahead when it opens.</p>
+  </div>
+</section>
+
+<section>
   <h2 class="reveal">AI companions: the open problem</h2>
   <p class="reveal">PersonaMem is a public test of long, personal chats (dating, therapy, family, music) where the user's tastes change over time. Each question offers four replies, and only one fits who the user is now. Here no language model is used at all: the reply whose words Engram's memory backs up best is picked.</p>
   <div class="card reveal">
@@ -275,7 +292,7 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
     <li><b>Answers spread over several sessions.</b> 63% fully in view, against 98% for single-session facts.</li>
     <li><b>Facts that changed many times</b> in a real vault: reading whole files found 9 of 12, Engram 5.</li>
     <li><b>Wording.</b> Words-only recall misses paraphrases; the optional local meaning model helps on everyday notes (first result right went from 2 to 7 of 20) but costs time to embed.</li>
-    <li><b>Early days.</b> Version 0.11, used by one person so far; the file format may still change.</li>
+    <li><b>Early days.</b> Version 0.12, used by one person so far; the file format may still change.</li>
   </ul>
 </section>
 
