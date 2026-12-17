@@ -223,6 +223,18 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
 </section>
 
 <section>
+  <h2 class="reveal">With prompt caching counted</h2>
+  <p class="reveal">The token counts above treat every token as full price. Anthropic's prompt caching changes the bill: when a request starts the same way as an earlier one, that shared start is read from the cache at 0.05&times; the input price on Claude Opus and Sonnet 5.5 (0.1&times; on other models), and new text is written to the cache at 1.25&times;. The cache only matches from the start of the prompt, so a file read again later in a conversation is new text, not a cache hit. We replayed what each method read on the vault through those prices.</p>
+  <div class="card reveal">
+    <h3>How many times Engram's cost the file-reading agent pays</h3>
+    <svg class="chart" id="cacheRatio" viewBox="0 0 640 260" role="img" aria-label="Cost of the file-reading agent divided by Engram's, in five setups"></svg>
+    <p class="small muted">Memory's share of the input bill per question, sessions of 10 questions, each followed by 4 work steps, a 20,000-token system prompt. The first bar against Engram's default (8 notes), the second against Engram's top 40, which gets as many of today's facts right as the agent does.</p>
+    <details><summary>Show the numbers (US dollars per 1,000 questions, Claude Sonnet 5.5)</summary><div class="scroll"><table id="cacheTable"></table></div></details>
+  </div>
+  <p class="reveal">Caching shrinks the gap most when the agent never reads a file twice, or when the files it needs sit at the same spot at the start of every request: here one notes file came back in 35 of 42 questions. Even then the agent paid about 10&times; Engram's default and 2.6 to 4&times; Engram's top 40. When the agent reads files again, as it does when each question searches afresh, the gap stays around 34&times;, and ten questions push the conversation past a 200,000-token window. On LongMemEval, where each question has its own history, the agent's cost goes from 2.7&times; Engram's without caching to 1.9&times; with it, and the whole history from 11.5&times; to 16.8&times;, or 3.2&times; if the same history is still cached from the last session.</p>
+</section>
+
+<section>
   <h2 class="reveal">Finding the right sessions</h2>
   <p class="reveal">The standard LongMemEval retrieval score: are all the sessions that hold the answer in the top 5? One note per session.</p>
   <div class="card reveal">
@@ -260,7 +272,8 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
 <pre><code>pip install engram-mind
 git clone https://github.com/beelito/engram-mind && cd engram-mind
 # LongMemEval-S: huggingface.co/datasets/xiaowu0162/longmemeval-cleaned (MIT)
-python benchmarks/public/agent_memory_compare.py longmemeval_s_cleaned.json --files 3 --notes 20
+python benchmarks/public/agent_memory_compare.py longmemeval_s_cleaned.json --files 3 --notes 20 --dump blocks.json
+python benchmarks/public/cache_cost.py blocks.json   # the same reads, priced with prompt caching
 python benchmarks/public/longmemeval.py longmemeval_s_cleaned.json --unit session
 # PersonaMem: huggingface.co/datasets/bowen-upenn/PersonaMem-v1 (MIT)
 python benchmarks/public/personamem.py questions_32k.csv shared_contexts_32k.jsonl</code></pre>
@@ -291,6 +304,12 @@ const D = {
   typeN:{"Single-session facts (user)":64,"Single-session facts (assistant)":56,"Updated facts":72,"Dates and time":127,"Across several sessions":121,"Preferences":30},
   vaultTok: [["Engram, default",510],["Engram, top 40",2800],["Agent + vault",33600]],
   vaultRight: [["Engram, default",24],["Engram, top 40",28],["Agent + vault",28]],
+  // agent + vault cost / Engram cost, memory's part, cache read 0.05x (benchmarks/public/cache_cost.py)
+  cacheRatio: [["No caching",28.4,14.2],["One session, re-reads files",33.7,13.9],["New session, cache expired",19.2,9.8],
+               ["One session, each file read once",9.5,4.0],["Best case: files lined up first",12.2,2.6]],
+  cacheUSD: [["No caching","$117","$235","$3,331"],["One session, re-reads files","$7.37","$17.92","$249 *"],
+             ["One session, each file read once","$7.32","$17.45","$69"],["New session each question, cache expired","$5.85","$11.50","$112"],
+             ["Best case: files lined up first","$1.27","$5.95","$15.50"]],
   sessions: [["Engram",86.4],["BM25, same setup",83.2],["BM25, agentmemory",84.7]],
   persona: [["Engram, no model",47.0],["BM25, no model",49.3],["Frontier models, whole chat",50],["Chance",25]]
 };
@@ -396,11 +415,36 @@ function animateIn(root){
   });
 }
 
+function cacheBars(){
+  const s = document.getElementById("cacheRatio"), W = width(s), narrow = W < 520, L = narrow ? 0 : 210, R = 54, bh = 11, inner = 3;
+  const row = (narrow ? 18 : 0) + 2*bh + inner + 16, max = 34;
+  s.setAttribute("viewBox", `0 0 ${W} ${10 + D.cacheRatio.length * row}`);
+  D.cacheRatio.forEach((r, i) => {
+    const y0 = 6 + i * row + (narrow ? 18 : 0);
+    const t = el("text",{x:narrow?0:L-10,y:narrow?y0-6:y0+bh+3,class:"lbl","text-anchor":narrow?"start":"end"},s); t.textContent = r[0];
+    [[r[1],"vs Engram default","--vault"],[r[2],"vs Engram top 40","--stock"]].forEach((v, j) => {
+      const y = y0 + j * (bh + inner), w = Math.max(2, v[0] / max * (W - L - R));
+      const b = el("rect",{x:L,y,width:0,height:bh,rx:3,fill:css(v[2])},s); b.dataset.w = w; b.classList.add("bar");
+      requestAnimationFrame(() => { b.style.transition = "width .9s cubic-bezier(.2,.8,.2,1)"; b.setAttribute("width", w); });
+      const n = el("text",{x:L+w+6,y:y+bh-1,class:"val"},s); n.textContent = v[0] + "\u00d7";
+      const html = `<b>${r[0]}</b><br>Agent pays ${v[0]}\u00d7 ${v[1].replace("vs ","")}`;
+      const h = el("rect",{x:0,y,width:W,height:bh+inner,fill:"transparent"},s);
+      h.addEventListener("mousemove", e => showTip(e, html)); h.addEventListener("mouseleave", hideTip);
+      h.addEventListener("touchstart", e => showTip(e, html), {passive:true});
+    });
+  });
+  const tb = document.getElementById("cacheTable");
+  tb.innerHTML = "<tr><th>Setup</th><th>Engram</th><th>Engram, top 40</th><th>Agent + vault</th></tr>" +
+    D.cacheUSD.map(r => "<tr>" + r.map((c, k) => k ? `<td>${c}</td>` : `<td>${c}</td>`).join("") + "</tr>").join("") +
+    "<tr><td colspan=4 class=muted>Memory's part of the input bill only. * The conversation passes 200,000 tokens, so a real agent would have to compact it.</td></tr>";
+}
+
 function build(){
   document.querySelectorAll("svg.chart").forEach(s => s.innerHTML = "");
   curve(); types();
   hbars("vaultTok", D.vaultTok.map((r,i)=>[r[0],r[1],i<2?"--engram":"--vault"]), {max:33600, fmt:v=>"~"+fmt(v)});
   hbars("vaultRight", D.vaultRight.map((r,i)=>[r[0],r[1],i<2?"--engram":"--vault"]), {max:30, fmt:v=>v+" of 30"});
+  cacheBars();
   hbars("sessions", D.sessions.map((r,i)=>[r[0],r[1],i?"--ceiling":"--engram"]), {max:100, fmt:v=>v+"%"});
   hbars("persona", D.persona.map((r,i)=>[r[0],r[1],i===0?"--engram":i===3?"--chance":"--ceiling"]), {max:100, left:200, fmt:v=>(v===50?"about ":"")+v+"%"});
   document.querySelectorAll(".reveal.in").forEach(animateIn);

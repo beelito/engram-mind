@@ -94,6 +94,27 @@ reading whole files still finds more. A plain BM25 search over the files does
 about as well as Engram on today's facts; Engram's edge is history, strength
 and the session briefing. Searching takes about 2 ms at 3,000 notes.
 
+**With prompt caching counted.** Anthropic bills a prompt's repeated start
+at 0.05× the input price on Claude Opus and Sonnet 5.5 (0.1× on other models)
+and new text at 1.25×, and the cache only matches from the start of the
+prompt. Replaying what each method read on this vault through those prices
+(`benchmarks/public/cache_cost.py`; memory's part of the bill, sessions of 10
+questions, US dollars per 1,000 questions on Sonnet 5.5):
+
+| Setup | Engram | Engram, top 40 | grep + read files |
+|---|---|---|---|
+| No caching | $117 | $235 | $3,331 |
+| One session, files read again for each question | $7.37 | $17.92 | $249 (passes 200k tokens) |
+| One session, each file read only once | $7.32 | $17.45 | $69 |
+| New session for each question, cache expired | $5.85 | $11.50 | $112 |
+| Best case: shared files lined up at the start | $1.27 | $5.95 | $15.50 |
+
+Caching narrows the gap most when the agent never reads a file twice or the
+same files open every request (one notes file came back in 35 of 42
+questions): the agent then pays about 10× Engram's default and 2.6 to 4× its
+top 40. On LongMemEval, where every question has its own history, the agent
+goes from 2.7× Engram's cost without caching to 1.9× with it.
+
 **Meaning search** (0.9, optional) finds notes worded differently from the
 question. With the small fastembed model (bge-small-en-v1.5), on hand-written
 paraphrase questions:
