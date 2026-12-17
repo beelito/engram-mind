@@ -115,6 +115,12 @@ th{color:var(--text-secondary);font-weight:600}
   .reveal{opacity:1;transform:none}
 }
 footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
+.docgrid{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.doccard{display:flex;flex-direction:column;gap:4px;text-decoration:none;color:var(--text-primary);padding:16px;margin:0}
+.doccard:hover{border-color:var(--accent)}
+.doccard b{font-size:1.08rem}
+.doccard .dk{font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;color:var(--accent);text-transform:uppercase;letter-spacing:.06em}
+@media (max-width:560px){.docgrid{grid-template-columns:1fr}}
 </style>
 </head>
 <body>
@@ -135,6 +141,8 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
   <div class="links">
     <a class="btn primary" href="https://github.com/beelito/engram-mind">View on GitHub</a>
     <a class="btn" href="how-engram-works.html">How it works, animated</a>
+    <a class="btn" href="guide.html">Guide</a>
+    <a class="btn" href="reference.html">Technical reference</a>
     <span class="btn"><code>pip install engram-mind</code></span>
   </div>
 
@@ -309,6 +317,15 @@ python benchmarks/public/cache_cost.py blocks.json   # the same reads, priced wi
 python benchmarks/public/longmemeval.py longmemeval_s_cleaned.json --unit session
 # PersonaMem: huggingface.co/datasets/bowen-upenn/PersonaMem-v1 (MIT)
 python benchmarks/public/personamem.py questions_32k.csv shared_contexts_32k.jsonl</code></pre>
+  </div>
+</section>
+
+<section id="docs">
+  <h2 class="reveal">Read the docs</h2>
+  <p class="muted">Two ways in, depending on how deep you want to go.</p>
+  <div class="docgrid">
+    <a class="card doccard reveal" href="guide.html"><span class="dk">Guide</span><b>Engram in plain words</b><span class="muted small">What it does, how to set it up in a few minutes, and what to say to your AI. No code reading needed.</span></a>
+    <a class="card doccard reveal" href="reference.html"><span class="dk">Technical reference</span><b>How Engram works inside</b><span class="muted small">UML diagrams, the file format, ranking and fading math, the Python API, MCP tools and performance.</span></a>
   </div>
 </section>
 
