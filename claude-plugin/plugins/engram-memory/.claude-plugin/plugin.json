@@ -1,7 +1,7 @@
 {
   "name": "engram-memory",
   "displayName": "Engram memory",
-  "version": "0.4.0",
+  "version": "0.4.2",
   "description": "Long-term memory for each git repository: a briefing when a session starts, notes recalled before a file is edited, session logs saved at the end, memory that follows git branches, time travel by commit, fading of stale notes, and pins for notes that must never fade. One local file per repository, kept inside its .git folder.",
   "author": {
     "name": "beelito"

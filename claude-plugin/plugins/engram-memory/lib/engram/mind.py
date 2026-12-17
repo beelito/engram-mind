@@ -231,6 +231,16 @@ def parse_time(value: Any) -> float:
     raise TypeError(f"cannot read a time from {value!r}")
 
 
+def _start_of(value: Any) -> float:
+    """Like :func:`parse_time`, but a bare day means its start, so "since
+    Dec 3" includes Dec 3."""
+    if isinstance(value, _dt.date) and not isinstance(value, _dt.datetime):
+        return _dt.datetime.combine(value, _dt.time.min).timestamp()
+    if isinstance(value, str) and len(value.strip()) == 10:
+        return _dt.datetime.combine(_dt.date.fromisoformat(value.strip()), _dt.time.min).timestamp()
+    return parse_time(value)
+
+
 # ------------------------------------------------------------------ mind
 class Mind:
     """Long-term memory for AI sessions.
@@ -248,12 +258,21 @@ class Mind:
             note is embedded again only when its text changes.
         meaning_weight: with ``embed``, the share of a note's relevance
             that comes from meaning, 0..1; the rest comes from shared words.
+        rerank: optional; a function ``(query, texts) -> scores`` that reads
+            the query with each text (a cross-encoder). With a query, recall
+            asks it to reorder its best ``rerank_top`` notes. :mod:`engram.meaning`
+            has a ready-made one (``reranker("fastembed")``). Slower than
+            ``embed`` (seconds on a CPU), and much better at picking the
+            message that answers the question.
+        rerank_top: how many of the best notes the reranker reads.
         clock: a function returning the time in seconds (for tests).
     """
 
     def __init__(self, path: str | os.PathLike | None = None, *, half_life: float = 30.0,
                  embed: Callable[[str], Sequence[float]] | None = None,
                  meaning_weight: float = 0.5,
+                 rerank: Callable[[str, list[str]], Sequence[float]] | None = None,
+                 rerank_top: int = 30,
                  clock: Callable[[], float] = time.time, _cortex: Cortex | None = None) -> None:
         self.path = None if path is None else os.fspath(path)
         self.half_life = half_life
@@ -261,6 +280,10 @@ class Mind:
         if not 0.0 <= meaning_weight <= 1.0:
             raise ValueError("meaning_weight is a share, 0..1")
         self.meaning_weight = meaning_weight
+        self.rerank = rerank
+        if rerank_top < 1:
+            raise ValueError("rerank_top is at least 1")
+        self.rerank_top = rerank_top
         self.clock = clock
         self._seen: tuple[int, int, int] | None = None
         self._index: _Words | None = None
@@ -268,6 +291,7 @@ class Mind:
         self._stale = True  # the word index may lag the notes: patch it before use
         self._idlist: list[int] | None = None  # every note's id, until the next write
         self._live: tuple[list[int], set[int]] | None = None
+        self._when: tuple | None = None  # (ids, times, ids) sorted by when written
         self._then: tuple | None = None  # what each note said when, until the next write
         self._texts: dict[str, int] | None = None  # each text, normalized, to the note that holds it
         self._batching = False  # inside batch(): one lock and one save for the whole block
@@ -1151,7 +1175,8 @@ class Mind:
     def recall(self, query: str | None = None, *, kind: str | None = None,
                subject: str | None = None, status: str | None = None,
                tags: Iterable[str] | str = (), as_of: Any = None, limit: int = 8,
-               reinforce: bool = True, spread: bool = True) -> list[Hit]:
+               reinforce: bool = True, spread: bool = True,
+               since: Any = None, until: Any = None) -> list[Hit]:
         """The notes that best fit a query and the filters given.
 
         Filters are exact. ``query`` ranks by the words a note shares with it
@@ -1168,13 +1193,20 @@ class Mind:
         for notes linked strongly (by hand, or used together in two or more
         episodes) when word matches would crowd them out. Without links
         nothing changes.
+
+        ``since`` and ``until`` keep only notes first written in that span
+        (either end may be left open). The notes are kept sorted by when they
+        were written, so the span is found by binary search and only the
+        notes inside it are scored.
         """
         want = _tags(tags).split()
+        span = self._span(since, until)
         if as_of is not None:
-            return self._recall_then(query, kind, subject, status, want, parse_time(as_of), limit)
+            return self._recall_then(query, kind, subject, status, want, parse_time(as_of), limit,
+                                     span)
         if reinforce:
             with self._writing():
-                hits = self._rank(query, kind, subject, status, want, limit, spread)
+                hits = self._rank(query, kind, subject, status, want, limit, spread, span)
                 now = self.clock()
                 for h in hits:
                     self._cx._reinforce(h.id, now, 0.25)
@@ -1183,7 +1215,27 @@ class Mind:
                         self._touch(h.id)
             return hits
         self._fresh()
-        return self._rank(query, kind, subject, status, want, limit, spread)
+        return self._rank(query, kind, subject, status, want, limit, spread, span)
+
+    def _written(self) -> tuple[list[float], list[int]]:
+        """Every note's id sorted by when it was first written, with those
+        times: the order a binary search over time needs. Kept until a write."""
+        if self._when is None or self._when[0] is not self._ids():
+            enc = self._cx._enc
+            pairs = sorted((enc[i], i) for i in self._ids())
+            self._when = (self._ids(), [t for t, _ in pairs], [i for _, i in pairs])
+        return self._when[1], self._when[2]
+
+    def _span(self, since: Any, until: Any) -> set[int] | None:
+        """The ids of notes first written from ``since`` to ``until``, found by
+        binary search, or None when neither end is given."""
+        if since is None and until is None:
+            return None
+        self._fresh()
+        times, ids = self._written()
+        lo = 0 if since is None else bisect.bisect_left(times, _start_of(since))
+        hi = len(times) if until is None else bisect.bisect_right(times, parse_time(until))
+        return set(ids[lo:hi]) if hi > lo else set()
 
     def _candidates(self, kind, subject, status) -> set[int]:
         cond = {k: v for k, v in (("kind", kind), ("subject", subject), ("status", status)) if v}
@@ -1201,15 +1253,19 @@ class Mind:
         s = self._cx._strength(nid, now)
         return s / (s + 1.0)
 
-    def _rank(self, query, kind, subject, status, want, limit, spread=True) -> list[Hit]:
+    def _rank(self, query, kind, subject, status, want, limit, spread=True,
+              span: set[int] | None = None) -> list[Hit]:
         ids = self._candidates(kind, subject, status)
+        if span is not None:
+            ids = {i for i in span if i in ids} if len(span) < len(ids) else ids & span
         if not ids:
             return []
         now = self.clock()
         if query:
             # Score enough of the best word matches to be sure of the top
             # ``limit`` once strength is mixed in; widen only if that fails.
-            k = None if (want or self.embed is not None) else max(4 * limit, 32)
+            exact = want or self.embed is not None or self.rerank is not None
+            k = None if exact else max(4 * limit, 32)
             while True:
                 rel, cut = self._relevance(query, ids, k)
                 scored = {i: 0.8 * r + 0.2 * self._prior(i, now) for i, r in rel.items()}
@@ -1219,6 +1275,8 @@ class Mind:
                 if len(picked) == limit and scored[picked[-1][0]] >= 0.8 * cut + 0.2:
                     break
                 k = None if k * 4 >= len(ids) else k * 4
+            if self.rerank is not None and scored:
+                picked = self._reranked(query, scored, want, limit)
             via: dict[int, int] = {}
             if spread:
                 via, strong = self._spread(scored, picked, ids)
@@ -1230,6 +1288,26 @@ class Mind:
             picked = self._pick(scored, want, limit)
             via = {}
         return [self._hit(i, note, scored[i], now, via.get(i)) for i, note in picked]
+
+    def _reranked(self, query: str, scored: dict[int, float], want, limit: int
+                  ) -> list[tuple[int, Note]]:
+        """Let the reranker reorder the best ``rerank_top`` notes. Their scores
+        become 0.5..1 by its order; every other note's score is halved, so
+        the reranked notes stay first and later steps keep that order."""
+        top = self._pick(scored, want, max(limit, self.rerank_top))
+        if len(top) < 2:
+            return top[:limit]
+        marks = list(self.rerank(query, [n.text for _, n in top]))
+        hi, lo = max(marks), min(marks)
+        span = (hi - lo) or 1.0
+        mine = {i for i, _ in top}
+        for i in scored:
+            if i not in mine:
+                scored[i] *= 0.5
+        for (i, _), v in zip(top, marks):
+            scored[i] = 0.5 + 0.5 * (v - lo) / span
+        top.sort(key=lambda p: (-scored[p[0]], -p[0]))
+        return top[:limit]
 
     def _spread(self, scored: dict[int, float], picked, ids: set[int]
                 ) -> tuple[dict[int, int], dict[int, float]]:
@@ -1345,7 +1423,8 @@ class Mind:
             self._then = ([t for t, _ in since], [i for _, i in since], past)
         return self._then
 
-    def _recall_then(self, query, kind, subject, status, want, when, limit) -> list[Hit]:
+    def _recall_then(self, query, kind, subject, status, want, when, limit,
+                     span: set[int] | None = None) -> list[Hit]:
         self._fresh()
         starts, order_ids, past = self._timeline()
         # Notes whose current version began by then say now what they said then.
@@ -1353,6 +1432,9 @@ class Mind:
         current = self._candidates(kind, subject, status)
         if later:
             current = current - set(later)
+        if span is not None:
+            current = current & span
+            past = [p for p in past if p[2] in span]
         olds = {}  # id -> (note, words, length) of the version that held then
         for start, end, nid, n, t, length in past:
             if start <= when < end:

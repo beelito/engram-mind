@@ -46,7 +46,8 @@ try:  # fast search when numpy is there; plain Python otherwise
 except ImportError:  # pragma: no cover - depends on the machine
     _np = None
 
-__all__ = ["embedder", "from_spec", "fastembed", "sentence_transformers", "ollama", "Vectors", "name_of"]
+__all__ = ["embedder", "from_spec", "fastembed", "sentence_transformers", "ollama", "Vectors", "name_of",
+           "reranker", "reranker_from_spec", "fastembed_reranker"]
 
 _MAGIC = b"ENGRAM-VECTORS 1\n"
 TOP = 100  # meaning matches looked at per query
@@ -293,6 +294,58 @@ def embedder(spec: str) -> _Embedder:
             kw["url"] = url
         return ollama(**kw)
     raise ValueError(f"unknown embedder {spec!r}: use fastembed, st or ollama")
+
+
+# ------------------------------------------------------------- rerankers
+class _Reranker:
+    """Reads a query with each text and scores how well the text answers it.
+    Slower than an embedder, so recall uses it only on its best few notes."""
+
+    def __init__(self, name: str, score: Callable[[str, list[str]], list[float]]):
+        self.name = name
+        self._score = score
+
+    def __call__(self, query: str, texts: list[str]) -> list[float]:
+        out = [float(v) for v in self._score(query, list(texts))]
+        if len(out) != len(texts):
+            raise ValueError("the reranker returned a different number of scores")
+        return out
+
+    def __repr__(self) -> str:
+        return f"<reranker {self.name}>"
+
+
+def fastembed_reranker(model: str = "BAAI/bge-reranker-v2-m3-int8") -> _Reranker:
+    """A local cross-encoder run by fastembed (ONNX, CPU only). The default
+    model is about 570 MB, downloaded on first use."""
+    mod = _need("fastembed.rerank.cross_encoder", "fastembed")
+    m = mod.TextCrossEncoder(model_name=model)
+
+    def score(query, texts):
+        return list(m.rerank(query, texts, batch_size=16))
+
+    return _Reranker("fastembed:" + model, score)
+
+
+def reranker(spec: str) -> _Reranker:
+    """A reranker from a short spec: ``fastembed`` or ``fastembed:MODEL``."""
+    kind, _, rest = spec.strip().partition(":")
+    if kind.lower() == "fastembed":
+        return fastembed_reranker(rest) if rest else fastembed_reranker()
+    raise ValueError(f"unknown reranker {spec!r}: use fastembed or fastembed:MODEL")
+
+
+def reranker_from_spec(spec: str | None) -> "_Reranker | None":
+    """For servers: the reranker a spec names, or None when the spec is empty
+    or it can't be made (the reason goes to stderr)."""
+    if not spec or not spec.strip() or spec.strip().lower() in ("off", "none", "no") \
+            or spec.strip().startswith("${"):
+        return None
+    try:
+        return reranker(spec)
+    except Exception as e:
+        print(f"engram: reranking is off: {e}", file=sys.stderr)
+        return None
 
 
 def from_spec(spec: str | None) -> "_Embedder | None":

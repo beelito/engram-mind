@@ -100,11 +100,16 @@ TOOLS: list[dict[str, Any]] = [
                        "by how strong each note is, and recalling strengthens them. Outdated "
                        "notes are left out unless status asks for them. Notes often used together "
                        "with the best matches come up too, marked 'linked to #N'. as_of shows "
-                       "the notes as they were at a date or time (ISO format).",
+                       "the notes as they were at a date or time (ISO format). since and until keep only "
+                       "notes first written in that span, e.g. since a week ago.",
         "inputSchema": {"type": "object", "properties": {
             "query": {"type": "string", "description": "A few distinctive words"},
             **_NOTE_FIELDS,
             "as_of": {"type": "string", "description": "ISO date or time, e.g. 2026-12-01"},
+            "since": {"type": "string",
+                      "description": "Only notes written at or after this ISO date or time"},
+            "until": {"type": "string",
+                      "description": "Only notes written at or before this ISO date or time"},
             "limit": {"type": "integer", "minimum": 1, "maximum": 50,
                       "description": "Most notes to return (default 8)"},
         }},
@@ -345,6 +350,7 @@ class Server:
 
     def recall(self, a: dict) -> tuple[str, dict]:
         hits = self.cur.recall(a.get("query") or None, as_of=a.get("as_of") or None,
+                                since=a.get("since") or None, until=a.get("until") or None,
                                 limit=int(a.get("limit") or 8), **_note_args(a))
         return _hits_result(hits, "No notes match.")
 
@@ -587,10 +593,13 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("--embed", default=os.environ.get("ENGRAM_EMBED", ""),
                     help="meaning search model: fastembed[:MODEL], st[:MODEL] or "
                          "ollama[:MODEL][@URL] (default $ENGRAM_EMBED; off when empty)")
+    ap.add_argument("--rerank", default=os.environ.get("ENGRAM_RERANK", ""),
+                    help="reranker that rereads the best notes: fastembed[:MODEL] "
+                         "(default $ENGRAM_RERANK; off when empty)")
     args = ap.parse_args(argv)
-    from .meaning import from_spec
+    from .meaning import from_spec, reranker_from_spec
     with Mind(os.path.expanduser(args.store), half_life=args.half_life,
-              embed=from_spec(args.embed)) as mind:
+              embed=from_spec(args.embed), rerank=reranker_from_spec(args.rerank)) as mind:
         Server(mind).serve()
 
 

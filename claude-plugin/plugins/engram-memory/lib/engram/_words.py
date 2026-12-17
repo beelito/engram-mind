@@ -233,6 +233,13 @@ class Words:
                     m = lens.get(i)
                     if m is not None:
                         acc[i] = acc.get(i, 0.0) + weight * tf / (tf + k0 + kl * m)
+            elif len(among) < len(d):  # a narrow set, such as a span of time: look its notes up
+                for i in among:
+                    tf = d.get(i)
+                    if tf:
+                        m = lens.get(i)
+                        if m is not None:
+                            acc[i] = acc.get(i, 0.0) + weight * tf / (tf + k0 + kl * m)
             else:
                 for i, tf in d.items():
                     if i in among:

@@ -244,6 +244,21 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
 </section>
 
 <section>
+  <h2 class="reveal">Pushing recall higher</h2>
+  <p class="reveal">New in 0.11. Every setting was tuned on half the questions and scored once on the other 247, so the gains are not tuned to the test. Here each user message is one note.</p>
+  <div class="card reveal">
+    <svg class="chart" id="push" viewBox="0 0 640 210" role="img" aria-label="All answer sessions in the top 5 on the held-out half"></svg>
+    <p class="small muted">Meaning search uses a small local model (bge-small) and adds under 0.1 s a recall. The reranker (bge-reranker-v2-m3, int8, about 570 MB) rereads the top 30 next to the question and adds about 5 s on 4 CPU cores, so it is off unless you turn it on. Both return the same number of notes, so the model reads no extra tokens.</p>
+    <details><summary>Show the numbers</summary><div class="scroll"><table id="pushTable"></table></div></details>
+  </div>
+  <p class="reveal">Notes are kept in the order they were written, so a time span is found by binary search before anything is scored. Asking for one week on 48,000 notes spread over three years:</p>
+  <div class="card reveal">
+    <svg class="chart" id="span" viewBox="0 0 640 170" role="img" aria-label="Milliseconds per recall"></svg>
+    <p class="small muted">Recalling 500 and then filtering by date was slowest and still missed 63% of the right notes in the span. The binary search finds all of them.</p>
+  </div>
+</section>
+
+<section>
   <h2 class="reveal">AI companions: the open problem</h2>
   <p class="reveal">PersonaMem is a public test of long, personal chats (dating, therapy, family, music) where the user's tastes change over time. Each question offers four replies, and only one fits who the user is now. Here no language model is used at all: the reply whose words Engram's memory backs up best is picked.</p>
   <div class="card reveal">
@@ -259,7 +274,7 @@ footer{margin-top:60px;font-size:.84rem;color:var(--text-secondary)}
     <li><b>Answers spread over several sessions.</b> 63% fully in view, against 98% for single-session facts.</li>
     <li><b>Facts that changed many times</b> in a real vault: reading whole files found 9 of 12, Engram 5.</li>
     <li><b>Wording.</b> Words-only recall misses paraphrases; the optional local meaning model helps on everyday notes (first result right went from 2 to 7 of 20) but costs time to embed.</li>
-    <li><b>Early days.</b> Version 0.10, used by one person so far; the file format may still change.</li>
+    <li><b>Early days.</b> Version 0.11, used by one person so far; the file format may still change.</li>
   </ul>
 </section>
 
@@ -311,6 +326,9 @@ const D = {
              ["One session, each file read once","$7.32","$17.45","$69"],["New session each question, cache expired","$5.85","$11.50","$112"],
              ["Best case: files lined up first","$1.27","$5.95","$15.50"]],
   sessions: [["Engram",86.4],["BM25, same setup",83.2],["BM25, agentmemory",84.7]],
+  push: [["Words only",87.0],["Best word tweaks",88.3],["Words + meaning",91.5],["+ local reranker",93.5]],
+  pushTypes: [["Across several sessions","45 of 60","53 of 60","55 of 60"],["Dates and time","59 of 75","61 of 75","66 of 75"],["Preferences","13 of 14","14 of 14","12 of 14"],["All 247","87.0%","91.5%","93.5%"]],
+  span: [["Recall 500, then filter",30],["Full recall",7.5],["One week, binary search",0.43]],
   persona: [["Engram, no model",47.0],["BM25, no model",49.3],["Frontier models, whole chat",50],["Chance",25]]
 };
 const css = n => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
@@ -446,6 +464,10 @@ function build(){
   hbars("vaultRight", D.vaultRight.map((r,i)=>[r[0],r[1],i<2?"--engram":"--vault"]), {max:30, fmt:v=>v+" of 30"});
   cacheBars();
   hbars("sessions", D.sessions.map((r,i)=>[r[0],r[1],i?"--ceiling":"--engram"]), {max:100, fmt:v=>v+"%"});
+  hbars("push", D.push.map((r,i)=>[r[0],r[1],i<2?"--ceiling":"--engram"]), {max:100, left:200, fmt:v=>v+"%"});
+  hbars("span", D.span.map((r,i)=>[r[0],r[1],i===2?"--engram":"--ceiling"]), {max:30, left:200, fmt:v=>v+" ms"});
+  document.getElementById("pushTable").innerHTML = "<tr><th>Question type</th><th>Words only</th><th>+ meaning</th><th>+ reranker</th></tr>" +
+    D.pushTypes.map(r => "<tr>" + r.map(c => `<td>${c}</td>`).join("") + "</tr>").join("");
   hbars("persona", D.persona.map((r,i)=>[r[0],r[1],i===0?"--engram":i===3?"--chance":"--ceiling"]), {max:100, left:200, fmt:v=>(v===50?"about ":"")+v+"%"});
   document.querySelectorAll(".reveal.in").forEach(animateIn);
 }

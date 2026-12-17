@@ -40,6 +40,25 @@ the results.
 It is weakest on questions that need several sessions (74% have every answer
 session in the top 5) and on preference questions (87%).
 
+**Pushing it higher (0.11).** To tune without fooling ourselves, the questions
+were split in two by a hash of their id: every setting was chosen on one half
+and scored once on the other 247. Here each of the user's messages is one
+note, and a session counts as found when any of its messages is in the top 5.
+
+| On the held-out 247 | All answer sessions in top 5 | Extra cost per recall |
+|---|---|---|
+| Words only | 87.0% | none |
+| Best word-only tweaks we found | 88.3% | none |
+| Words + meaning (bge-small, default half and half) | **91.5%** | under 0.1 s |
+| Words + meaning, then a local reranker rereads the top 30 | **93.5%** | about 5 s on 4 CPU cores |
+
+Meaning search fixed most of the misses on questions that span several
+sessions (45 to 53 of 60) and on preferences (13 to 14 of 14). The reranker
+(`bge-reranker-v2-m3`, int8, about 570 MB) helped most with questions about
+dates (61 to 66 of 75). Both return the same number of notes, so the model
+reads no extra tokens. Things that did not help: nudging scores by time,
+splitting questions into parts, and reranking single sentences.
+
 **[LoCoMo](https://github.com/snap-research/locomo)** (CC BY-NC 4.0): 10 very
 long conversations, 1,536 questions with marked evidence turns. Share of the
 evidence turns found in the top k:
@@ -133,7 +152,7 @@ included; `benchmarks/` has the runners so you can test on yours.
 
 ## Status
 
-A prototype (0.10.0): 270 tests pass, the file format may still change, and it
+A prototype (0.11.0): 284 tests pass, the file format may still change, and it
 has been used by one person so far. Python 3.10+. MIT license. Issues and
 ideas are welcome.
 
@@ -313,6 +332,20 @@ with mind.session() as s:        # work in a branch, merge back at the end
   no Python package). `python -m engram.meaning STORE --embed fastembed`
   embeds every note ahead of time. Search uses numpy when it is installed.
 
+- **Time spans** (0.11): `recall("rent", since="2026-03-01", until="2026-03-31")`
+  only looks at notes first written in that span. A bare day counts whole.
+  Notes are kept in order of when they were written, so the span is found by
+  binary search before any scoring: on 48,000 notes spread over three years,
+  a one-week recall takes 0.4 ms against 7.5 ms for a full recall, and finds
+  every right note in the span, where recalling 500 and then filtering by
+  date took 30 ms and missed most of them.
+
+- **Reranker** (0.11, optional): `Mind(path, embed=..., rerank=reranker("fastembed"))`
+  has a small cross-encoder reread the top 30 matches (`rerank_top=`) next to
+  the question and reorder them. It is slower (about 5 s a recall on a
+  4-core CPU) and needs a larger model download, so it stays off unless you
+  turn it on.
+
 ### Connect it to an AI client
 
 Install once on the computer that runs the client:
@@ -346,7 +379,8 @@ sessions sharing one memory.
 
 For meaning search add `--embed fastembed` (or `--embed ollama:nomic-embed-text`,
 or set `ENGRAM_EMBED`). If the model can't be loaded the server says why on
-stderr and keeps working by words alone.
+stderr and keeps working by words alone. Add `--rerank fastembed` (or
+`ENGRAM_RERANK`) for the reranker. `recall` takes `since` and `until`.
 
 See `examples/demo.py`. Tests: `python -m pytest`.
 
