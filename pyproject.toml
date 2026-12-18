@@ -27,6 +27,7 @@ Issues = "https://github.com/beelito/engram-mind/issues"
 [project.optional-dependencies]
 fast = ["pyroaring>=1.0"]
 meaning = ["fastembed>=0.3", "numpy>=1.21"]
+rust = ["engram-mind-core>=0.7"]  # the compiled core (Linux wheels); everything works without it
 
 [project.scripts]
 engram-mcp = "engram.mcp_server:main"

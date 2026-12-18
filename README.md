@@ -11,6 +11,7 @@ dependencies, and plugs into Claude Code, Claude Desktop or any MCP client.
 ```
 pip install engram-mind            # the package; you import it as engram
 pip install "engram-mind[meaning]" # adds meaning search (fastembed + numpy)
+pip install "engram-mind[rust]"    # adds the compiled core (Linux), for big memories
 claude mcp add --scope user engram -- uvx engram-mind --store ~/.engram/memory.engram
 ```
 

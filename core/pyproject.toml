@@ -3,10 +3,15 @@ requires = ["maturin>=1.5,<2"]
 build-backend = "maturin"
 
 [project]
-name = "engram-core"
+name = "engram-mind-core"
 version = "0.7.0"
 description = "Optional compiled core for engram (pure-Python fallback included in engram)"
 requires-python = ">=3.10"
+readme = "README.md"
+license = "MIT"
+
+[project.urls]
+Homepage = "https://github.com/beelito/engram-mind"
 
 [tool.maturin]
 features = ["pyo3/extension-module"]
