@@ -17,4 +17,4 @@ __all__ = [
     "Condition", "eq", "gt", "ge", "lt", "le", "between", "one_of",
     "Mind", "Note", "Hit", "Changes",
 ]
-__version__ = "0.13.0"
+__version__ = "0.14.0"

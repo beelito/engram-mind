@@ -76,6 +76,58 @@ def test_score_words_matches_numpy(closed):
     assert np.array_equal(s1, s2) and np.array_equal(n1, n2) and w1 == w2
 
 
+def _gists(n, dim=96, seed=8):
+    X = _rng(seed).standard_normal((n, dim)).astype(np.float32)
+    return X, np.ascontiguousarray(_deep.sketch(X).T)
+
+
+def test_sign_lut_scores_are_the_query_over_the_signs():
+    X, bits = _gists(300)
+    q = _rng(9).standard_normal(96).astype(np.float32)
+    words = bits.shape[0]
+    lut = _kernels.sign_lut(q, words)
+    by = bits.view(np.uint8).reshape(words, -1, 8)
+    got = sum(lut[(8 * j + k) * 256 + by[j][:, k].astype(np.int64)] for j in range(words) for k in range(8))
+    qi = np.rint(q * (_kernels.SIGN_STEPS / np.abs(q).max()))
+    assert np.array_equal(got, ((X > 0) * qi).sum(axis=1).astype(np.int64))
+
+
+@pytest.mark.parametrize("want", [0, 1, 37, 299, 300, 500])
+def test_sign_top_matches_numpy(want):
+    X, bits = _gists(300)
+    words = bits.shape[0]
+    lut = _kernels.sign_lut(_rng(10).standard_normal(96), words)
+    alive = _rng(11).random(300) > 0.2
+    rows = np.sort(_rng(12).choice(300, 120, replace=False))
+    for live in (None, alive):
+        for some in (None, rows):
+            got = _kernels.sign_top(bits, words, lut, want, live, some)
+            ref = _kernels.PY["sign_top"](bits, words, lut, want, live, some)
+            assert np.array_equal(got, ref)
+            pool = np.arange(300) if some is None else rows
+            if live is not None:
+                pool = pool[alive[pool]]
+                assert alive[got].all()
+            assert len(got) >= min(want, len(pool)) and set(got.tolist()) <= set(pool.tolist())
+
+
+def test_signs_find_the_nearest_better_than_bits_that_differ():
+    """Vectors near the query, hidden among many: the query's own numbers
+    over the signs rank them higher than counting bits that differ."""
+    g = _rng(13)
+    X = g.standard_normal((20000, 96)).astype(np.float32)
+    q = g.standard_normal(96).astype(np.float32)
+    X[:50] = q + 1.6 * g.standard_normal((50, 96))  # the 50 true neighbours
+    bits = np.ascontiguousarray(_deep.sketch(X).T)
+    words = bits.shape[0]
+    by_signs = _kernels.sign_top(bits, words, _kernels.sign_lut(q, words), 300)
+    qb = _deep.sketch(q[None])[0]
+    by_bits = _kernels.hamming_top(bits, words, qb, 300)
+    found = lambda rows: int((rows < 50).sum())  # noqa: E731
+    assert found(by_signs) >= found(by_bits)
+    assert found(by_signs) >= 45
+
+
 # --------------------------------------------------------- 8-bit vectors
 def test_quantize_keeps_each_vector_within_a_little():
     rows = _rng(5).standard_normal((200, 64)).astype(np.float32)
@@ -278,3 +330,28 @@ def test_close_does_not_wait_for_the_model(tmp_path):
     with Mind(path, embed=e2, embed_in_background=False) as m:
         assert m.recall("note", reinforce=False)
         assert len(e2.where) == 2  # the note, then the query
+
+
+@pytest.mark.parametrize("signs", [True, False])
+def test_the_deep_layer_searches_by_either_gist_ranking(tmp_path, monkeypatch, signs):
+    monkeypatch.setattr(meaning, "DEEP_MIN", 300)
+    monkeypatch.setattr(_deep, "SIGNS", signs)
+    g = _rng(14)
+    v = Vectors("m", "t1")
+    rows = g.standard_normal((1200, 32)).astype(np.float32)
+    for i, r in enumerate(rows, 1):
+        v.put(i, f"note {i}", r.tolist())
+    path = str(tmp_path / "x.vectors")
+    v.save(path)
+    w = Vectors.load(path, "m", "t1")
+    assert w._deep is not None
+    monkeypatch.setattr(_deep, "RESCORE", 600)  # half of them reread
+    unit = np.array([np.frombuffer(w.vector(i), np.float32) for i in range(1, 1201)])  # as kept: 8-bit
+    hit = 0
+    for s in range(30):
+        q = g.standard_normal(32)
+        exact = int(np.argmax(unit @ q)) + 1
+        hit += next(iter(w.search(q.tolist(), top=5))) == exact
+        among = set(range(1, 1201, 2)) | {exact}
+        assert exact in w.search(q.tolist(), among, top=5)
+    assert hit == 30

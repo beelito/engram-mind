@@ -20,6 +20,7 @@ import math
 import os
 import pickle
 import re
+import unicodedata
 import zlib
 from array import array
 from collections import Counter
@@ -33,16 +34,49 @@ try:  # scores whole lists at once when numpy is there; plain Python otherwise
 except ImportError:  # pragma: no cover - numpy is optional
     _np = None
 
-_WORD = re.compile(r"[a-z0-9]+")
+_WORD = re.compile(r"[^\W_]+")  # letters and digits in any script, so "città" and "Москва" are words too
 STOP = frozenset(
     "a an and are as at be but by for from has have i if in into is it its of on or "
     "that the their them they this to was we were what when where which who will with "
-    "you your our about did do does how many much why whose here there".split())
-TOKENS = 2  # bump when words() changes: saved indexes made with older words are rebuilt
+    "you your our about did do does how many much why whose here there "
+    # the commonest words of a few other languages, leaving out any that mean something
+    # in English or as a short name in tech ("come", "dove", "die", "mit", "pour", "os",
+    # "nas", "ci", "est", "em"...), so English recall does not move
+    "e il lo gli la le l un una uno di del della dello delle degli dei al alla alle ai "
+    "agli dal dalla dai nel nella nei negli sul sulla che chi non sono ho hai ha abbiamo "
+    "avete hanno questo questa questi quello quella quelli perche quando "
+    "cosa anche tra fra con su da mio mia tuo tua suo sua nostro loro "
+    "el los las y una unos unas que se por para pero muy sus "
+    "les une au aux cette ces qui pas sur avec dans je nous vous ils elle "
+    "der das dem ein eine einer und ist sind nicht von zu auf ich wir "
+    "uma nao".split())
+TOKENS = 3  # bump when words() changes: saved indexes made with older words are rebuilt
+
+
+_NOMARK = re.compile("[\u0300-\u036f\u1ab0-\u1aff\u1dc0-\u1dff\u20d0-\u20ff\ufe20-\ufe2f]")  # combining accents
+
+
+def _fold(text: str) -> str:
+    """Lower case with the accents taken off ("Perché" -> "perche"), so a word
+    matches however it was typed. Scripts without accents pass through."""
+    text = unicodedata.normalize("NFKD", text.casefold())
+    return _NOMARK.sub("", text)
+
+
+def _dense(ch: str) -> bool:
+    """Chinese, Japanese and Korean, written with no spaces between words."""
+    o = ord(ch)
+    return 0x2E80 <= o <= 0x9FFF or 0xAC00 <= o <= 0xD7AF or 0xF900 <= o <= 0xFAFF
 
 
 def words(text: str) -> list[str]:
-    """Lower-case word stems, without the commonest words."""
+    """Lower-case word stems, without the commonest words.
+
+    English text goes the old, fast way. Any other text is folded first (case
+    and accents off), and a run of Chinese, Japanese or Korean is cut into
+    overlapping pairs of characters, the usual stand-in for words there."""
+    if not text.isascii():
+        return _words_folded(text)
     out = []
     for w in _WORD.findall(text.lower()):
         if w in STOP:
@@ -54,6 +88,45 @@ def words(text: str) -> list[str]:
         if len(w) > 4 and w.endswith("e"):
             w = w[:-1]
         out.append(w)
+    return out
+
+
+def _words_folded(text: str) -> list[str]:
+    """words() for text with anything beyond plain ASCII in it."""
+    found = []
+    for w in _WORD.findall(_fold(text)):
+        if w.isascii() or not any(_dense(c) for c in w):
+            found.append(w)
+        else:
+            found.extend(_pairs(w))
+    out = []
+    for w in found:
+        if w in STOP:
+            continue
+        if w.isascii():  # the same English stem rules as words()
+            for end in ("ing", "ed", "es", "s"):
+                if len(w) > len(end) + 3 and w.endswith(end):
+                    w = w[: -len(end)]
+                    break
+            if len(w) > 4 and w.endswith("e"):
+                w = w[:-1]
+        out.append(w)
+    return out
+
+
+def _pairs(w: str) -> list[str]:
+    """Split a token at the edges of dense script, and dense runs into pairs."""
+    out, run, kind = [], "", None
+    for c in w + " ":
+        k = _dense(c) if c != " " else None
+        if k != kind and run:
+            if kind:
+                out.extend([run] if len(run) == 1 else [run[i:i + 2] for i in range(len(run) - 1)])
+            else:
+                out.append(run)
+            run = ""
+        kind = k
+        run += c if c != " " else ""
     return out
 
 

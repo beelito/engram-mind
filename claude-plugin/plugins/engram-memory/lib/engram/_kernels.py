@@ -142,6 +142,53 @@ def hamming_top(bits, words: int, q, want: int, alive=None):
     return np.flatnonzero(acc <= cut).astype(np.uint32)
 
 
+SIGN_STEPS = 8191  # the query's largest number, rounded for sign_top's table
+
+
+def sign_lut(q, words: int):
+    """sign_top's table for query ``q``: for each byte of a gist (signs packed
+    eight to a byte, first number in the top bit) and each of its 256 values,
+    the sum of the query's numbers, rounded to whole numbers, over the bits
+    set. numpy int32, words * 8 * 256."""
+    import numpy as np
+    q = np.asarray(q, dtype=np.float64)
+    top = float(np.abs(q).max()) if len(q) else 0.0
+    qi = np.zeros(words * 64, np.int64)
+    if top > 0:
+        qi[:len(q)] = np.rint(q * (SIGN_STEPS / top))
+    on = (np.arange(256)[:, None] >> np.arange(7, -1, -1)) & 1  # 256 x 8, top bit first
+    return (on @ qi.reshape(-1, 8).T).T.astype(np.int32).ravel()
+
+
+def sign_top(bits, words: int, lut, want: int, alive=None, rows=None):
+    """The rows whose gist scores best against the query: each row's score is
+    ``lut[b * 256 + byte b]`` summed over its gist's bytes (sign_lut makes the
+    table: the query's dot product with the row's signs). Every row, or only
+    ``rows``; dead rows left out; the ``want`` best and any tied with the last.
+    Rows come back sorted (numpy uint32)."""
+    import numpy as np
+    bits = bits.reshape(words, -1)
+    n = bits.shape[1]
+    pick = None if rows is None else np.asarray(rows, dtype=np.int64)
+    by = bits.view(np.uint8).reshape(words, n, 8)  # little-endian: byte k of word j is gist byte 8j + k
+    t = np.asarray(lut, dtype=np.int32).reshape(words * 8, 256)
+    score = np.zeros(n if pick is None else len(pick), np.int32)
+    for j in range(words):
+        col = by[j] if pick is None else by[j][pick]
+        for k in range(8):
+            score += t[8 * j + k][col[:, k]]
+    where = np.arange(len(score)) if pick is None else pick
+    if alive is not None:
+        ok = alive.astype(bool)[where]
+        where, score = where[ok], score[ok]
+    if want <= 0:
+        return np.zeros(0, np.uint32)
+    if want < len(score):
+        cut = np.partition(score, len(score) - want)[len(score) - want]
+        where = where[score >= cut]
+    return np.sort(where).astype(np.uint32)
+
+
 def dot_q8(q8, dim: int, scale, q, rows=None):
     """Cosine similarity of the query with 8-bit vectors (row r's numbers are
     ``q8[r] * scale[r]``): every row, or only ``rows``. numpy float32."""
@@ -205,7 +252,8 @@ def score_words(score, seen, lens, ids, tfs, weight: float, k0: float, kl: float
 
 # The pure-Python versions, kept under their names whichever ones are used.
 PY = {"scan": scan, "counting_sort": counting_sort, "match_rows": match_rows,
-      "remap": remap, "postings": postings, "hamming_top": hamming_top, "dot_q8": dot_q8,
+      "remap": remap, "postings": postings, "hamming_top": hamming_top, "sign_top": sign_top,
+      "dot_q8": dot_q8,
       "decayed": decayed, "score_words": score_words}
 
 if not (os.environ.get("ENGRAM_PURE") == "1" or os.environ.get("ENGRAM_NO_RUST") == "1"):
@@ -249,6 +297,14 @@ if not (os.environ.get("ENGRAM_PURE") == "1" or os.environ.get("ENGRAM_NO_RUST")
         def hamming_top(bits, words: int, q, want: int, alive=None):  # noqa: F811
             return _np.frombuffer(_core.hamming_top(
                 bits, words, q, want, None if alive is None else alive.view(_np.uint8)), _np.uint32)
+
+        if getattr(_core, "RECALL", 0) >= 2:
+
+            def sign_top(bits, words: int, lut, want: int, alive=None, rows=None):  # noqa: F811
+                return _np.frombuffer(_core.sign_top(
+                    bits, words, _np.ascontiguousarray(lut, dtype=_np.int32), want,
+                    None if alive is None else alive.view(_np.uint8),
+                    None if rows is None else _np.ascontiguousarray(rows, dtype=_np.int64)), _np.uint32)
 
         def dot_q8(q8, dim: int, scale, q, rows=None):  # noqa: F811
             if rows is not None:

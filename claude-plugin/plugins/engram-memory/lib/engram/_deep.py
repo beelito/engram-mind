@@ -42,7 +42,8 @@ MAGIC = b"ENGRAM-VECTORS 4\n"  # 8-bit vectors with a scale each
 MAGIC3 = b"ENGRAM-VECTORS 3\n"  # 16-bit floats: still read
 HEAD = 4096  # the header line is padded to this many bytes
 ALIGN = 64
-RESCORE = 5000  # notes whose gist is closest get their full vectors read and scored exactly: at a million notes this keeps every planted fact the exact search finds
+RESCORE = 2000  # notes whose gist scores best get their full vectors read and scored exactly: scored by signs, 2,000 keep the exact top 100 on real vectors better than 5,000 by bits that differ did
+SIGNS = True  # rank gists by the query's own numbers over their signs (False: by bits that differ from the query's gist)
 KEEP_MB = 64  # topics in use kept warm in the system's file cache, the least used dropped past this
 _PAGE = mmap.PAGESIZE
 
@@ -266,10 +267,21 @@ class Deep:
         return acc
 
     def nearest_all(self, q: Any, want: int, alive: Any | None) -> Any:
-        """distances() of every note then nearest(), in one pass (compiled
-        when the core is installed). Sorted rows."""
+        """The ``want`` rows whose gist scores best against the query, in one
+        pass (compiled when the core is installed). Sorted rows."""
+        words = len(self.bits)
+        if SIGNS:
+            lut = _kernels.sign_lut(q, words)
+            return _kernels.sign_top(self.bits, words, lut, want, alive).astype(_np.int64)
         qb = sketch(q.reshape(1, -1))[0]
-        return _kernels.hamming_top(self.bits, len(qb), qb, want, alive).astype(_np.int64)
+        return _kernels.hamming_top(self.bits, words, qb, want, alive).astype(_np.int64)
+
+    def nearest_of(self, q: Any, rows: Any, want: int) -> Any:
+        """The ``want`` best of some rows (sorted), by their gist. Sorted rows."""
+        if SIGNS:
+            lut = _kernels.sign_lut(q, len(self.bits))
+            return _kernels.sign_top(self.bits, len(self.bits), lut, want, None, rows).astype(_np.int64)
+        return rows[self.nearest(self.distances(q, rows), want, None)]
 
     def nearest(self, acc: Any, want: int, alive: Any | None) -> Any:
         """The rows with the ``want`` smallest distances (or a few more at a

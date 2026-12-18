@@ -289,6 +289,87 @@ fn hamming_top<'py>(
     Ok(bytes_of(py, &out))
 }
 
+/// The rows whose gist scores best against the query itself (not its gist):
+/// each row's score is `lut[b * 256 + byte b of its gist]` summed over its
+/// bytes, where the caller's table holds, for every byte of a gist, the sum of
+/// the query's numbers (rounded to whole numbers) over the bits set in it.
+/// That is the query's dot product with the row's signs, up to a constant,
+/// and ranks rows far closer to their full vectors than bits that differ.
+/// Every row (or only `rows`), dead ones left out; the `want` best and any
+/// tied with the last. Rows come back sorted.
+#[pyfunction]
+#[pyo3(signature = (bits, words, lut, want, alive=None, rows=None))]
+fn sign_top<'py>(
+    py: Python<'py>,
+    bits: PyBuffer<u64>,
+    words: usize,
+    lut: PyBuffer<i32>,
+    want: usize,
+    alive: Option<PyBuffer<u8>>,
+    rows: Option<PyBuffer<i64>>,
+) -> PyResult<Bound<'py, PyBytes>> {
+    let b = slice(&bits, "bits")?;
+    let t = slice(&lut, "table")?;
+    if words == 0 || t.len() != words * 8 * 256 || b.len() % words != 0 {
+        return Err(PyValueError::new_err("bits, words and table do not fit together"));
+    }
+    let n = b.len() / words;
+    let al = match &alive {
+        Some(a) => {
+            let a = slice(a, "alive")?;
+            if a.len() != n {
+                return Err(PyValueError::new_err("one alive flag per row"));
+            }
+            Some(a)
+        }
+        None => None,
+    };
+    let picks = match &rows {
+        Some(r) => {
+            let r = slice(r, "rows")?;
+            if r.iter().any(|&x| x < 0 || x as usize >= n) {
+                return Err(PyValueError::new_err("a row is out of range"));
+            }
+            Some(r)
+        }
+        None => None,
+    };
+    let out: Vec<u32> = py.allow_threads(|| {
+        let len = picks.map_or(n, |p| p.len());
+        let mut score = vec![0i32; len];
+        par_fill(&mut score, words * 8, |at, part| {
+            for (j, tj) in t.chunks_exact(8 * 256).enumerate() {
+                let col = &b[j * n..(j + 1) * n];
+                for (k, sc) in part.iter_mut().enumerate() {
+                    let r = picks.map_or(at + k, |p| p[at + k] as usize);
+                    let w = col[r];
+                    let mut acc = 0i32;
+                    for byte in 0..8 {
+                        acc += tj[byte * 256 + ((w >> (8 * byte)) & 0xff) as usize];
+                    }
+                    *sc += acc;
+                }
+            }
+        });
+        let row_of = |k: usize| picks.map_or(k, |p| p[k] as usize);
+        let live = |k: usize| al.is_none_or(|a| a[row_of(k)] != 0);
+        let mut live_scores: Vec<i32> = (0..len).filter(|&k| live(k)).map(|k| score[k]).collect();
+        let cut = if want == 0 {
+            i32::MAX
+        } else if want >= live_scores.len() {
+            i32::MIN
+        } else {
+            let at = live_scores.len() - want;
+            *live_scores.select_nth_unstable(at).1
+        };
+        let mut got: Vec<u32> =
+            (0..len).filter(|&k| score[k] >= cut && live(k)).map(|k| row_of(k) as u32).collect();
+        got.sort_unstable();
+        got
+    });
+    Ok(bytes_of(py, &out))
+}
+
 fn dot8(row: &[i8], q: &[f32]) -> f32 {
     #[cfg(target_arch = "x86_64")]
     {
@@ -510,13 +591,14 @@ fn score_words<'py>(
 #[pymodule]
 fn engram_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add("API", 1)?;
-    m.add("RECALL", 1)?; // the recall loops below are here
+    m.add("RECALL", 2)?; // the recall loops below are here (2: sign_top)
     m.add_function(wrap_pyfunction!(scan, m)?)?;
     m.add_function(wrap_pyfunction!(counting_sort, m)?)?;
     m.add_function(wrap_pyfunction!(match_rows, m)?)?;
     m.add_function(wrap_pyfunction!(remap, m)?)?;
     m.add_function(wrap_pyfunction!(postings, m)?)?;
     m.add_function(wrap_pyfunction!(hamming_top, m)?)?;
+    m.add_function(wrap_pyfunction!(sign_top, m)?)?;
     m.add_function(wrap_pyfunction!(dot_q8, m)?)?;
     m.add_function(wrap_pyfunction!(decayed, m)?)?;
     m.add_function(wrap_pyfunction!(score_words, m)?)?;

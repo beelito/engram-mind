@@ -1,6 +1,6 @@
 [package]
 name = "engram_core"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 description = "Optional compiled loops for engram: column scans, sorts, row lists and recall scoring"
 license = "MIT"

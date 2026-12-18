@@ -32,7 +32,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Sequence
 
 from ._types import CannotRecall, EngramError, EngramRef, Forgotten
-from ._words import _WORD as _WORDRE, STOP as _STOP, Words as _Words, note_terms, words  # noqa: F401
+from ._words import _WORD as _WORDRE, STOP as _STOP, _fold, Words as _Words, note_terms, words  # noqa: F401
 from .cortex import Cortex
 from .meaning import BATCH as _EMBED_BATCH, Vectors as _Vectors, embed_many as _embed_many, \
     embed_query as _embed_query, fingerprint as _fingerprint, name_of as _name_of
@@ -2339,7 +2339,7 @@ _LIGHT = frozenset(_stem(w) for w in (
     "one ones should must need needs can could").split())
 _LIGHT_WEIGHT = 0.25  # light words still count, a little
 _IDENT = re.compile(r"[A-Za-z0-9]+(?:[_.][A-Za-z0-9]+)+")
-_ANYWORD = re.compile(r"[A-Za-z0-9]+")
+_ANYWORD = re.compile(r"[^\W_]+")  # any script, as the word index reads it
 
 
 def _gist(text: str) -> frozenset[str]:
@@ -2368,7 +2368,7 @@ _GIST_WORDS: dict[str, str] = {}  # word as written -> what it counts as ("" for
 
 
 def _gist_word(word: str) -> str:
-    low = word.lower()
+    low = word.lower() if word.isascii() else _fold(word)
     if low in _STOP and not (word.isupper() and len(word) > 1):
         return ""
     t = _stem(low)

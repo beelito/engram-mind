@@ -331,7 +331,7 @@ class Vectors:
             rows.sort()
             want = max(_deep.RESCORE, 20 * top)
             if len(rows) > DIRECT * want:  # many: narrow them by their gist first
-                rows = rows[deep.nearest(deep.distances(qv, rows), want, None)]
+                rows = deep.nearest_of(qv, rows, want)
             if not len(rows):
                 return got
             keep = None

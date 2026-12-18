@@ -152,7 +152,7 @@ included; `benchmarks/` has the runners so you can test on yours.
 
 ## Status
 
-A prototype (0.13.0): 352 tests pass, the file format may still change, and it
+A prototype (0.14.0): 369 tests pass, the file format may still change, and it
 has been used by one person so far. Python 3.10+. MIT license. Issues and
 ideas are welcome.
 
@@ -405,6 +405,22 @@ with mind.session() as s:        # work in a branch, merge back at the end
   after writing doesn't wait for the model. With bge-small, a recall after
   writing 5 notes went from about 230 ms to 43 ms.
   `embed_in_background=False` turns it off.
+
+- **Sharper binary search** (0.14, past 50,000 notes): each vector's
+  1-bit gist (the sign of each number) is now scored against the query's own
+  numbers instead of counting the bits that differ from the query's gist.
+  That ranks the true neighbours so much higher that recall rereads 2,000
+  full vectors from disk instead of 5,000 and still matches an exact search
+  more often (on 89,537 real messages: the same top 10 as exact for 467 of
+  470 questions, against 464). At 1,000,000 notes, recall went from 49 to
+  46 ms and peak memory from 745 to 608 MB.
+
+- **Word search in any language** (0.14): words with accents stay whole and
+  match however they're typed ("città" and "citta" are one word; before, the
+  accented letter cut the word short), other alphabets are searched instead
+  of dropped, and Chinese, Japanese and Korean text is read in pairs of
+  characters. A few other languages' commonest words are skipped like
+  English ones. English results are the same as before.
 
 ### Connect it to an AI client
 
