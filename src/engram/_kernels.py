@@ -21,6 +21,14 @@ from typing import Sequence
 
 BACKEND = "python"
 RECALL = "python"  # where the recall loops below come from: "python" (numpy) or "rust"
+# The near-repeat and correction searches (Mind.similar, Mind.corrections):
+# the core's Gists and guards, or None for mind.py's own Python versions.
+Gists = None
+guards = None
+# Packing the word index's lists for its copy on disk (Words.save), and
+# indexing a new note (Words.put), or None for _words.py's own Python.
+pack_lists = None
+Indexer = None
 
 
 def _rows(data: bytes) -> array:
@@ -284,6 +292,14 @@ if not (os.environ.get("ENGRAM_PURE") == "1" or os.environ.get("ENGRAM_NO_RUST")
             return f, {c: _rows(b) for c, b in multi.items()}
 
         BACKEND = "rust"
+
+    if _core is not None and getattr(_core, "API", None) == 1 and getattr(_core, "GIST", 0) >= 2:
+        Gists = _core.Gists
+        guards = _core.guards
+
+    if _core is not None and getattr(_core, "API", None) == 1 and getattr(_core, "WORDS", 0) >= 1:
+        pack_lists = _core.pack_lists
+        Indexer = _core.Indexer
 
     if _core is not None and getattr(_core, "API", None) == 1 and getattr(_core, "RECALL", 0) >= 1:
         try:

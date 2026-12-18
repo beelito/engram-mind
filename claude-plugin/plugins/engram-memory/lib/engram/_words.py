@@ -130,6 +130,16 @@ def _pairs(w: str) -> list[str]:
     return out
 
 
+_INDEXER: list = []
+
+
+def _indexer():
+    """The compiled core's Indexer, made once (it keeps STOP)."""
+    if not _INDEXER or _INDEXER[0][0] is not _kernels.Indexer:
+        _INDEXER[:] = [(_kernels.Indexer, _kernels.Indexer(sorted(STOP)))]
+    return _INDEXER[0][1]
+
+
 def note_terms(note: Any) -> Counter:
     """The words a note is found by: its text, subject, kind and tags."""
     return Counter(words(f"{note.text} {note.subject} {note.kind} {note.tags}"))
@@ -137,6 +147,10 @@ def note_terms(note: Any) -> Counter:
 
 MAGIC = b"ENGRAMW\x00\x02"
 CHUNK = 1 << 16  # postings are saved in pieces this size, each unpacked only when a word in it is read
+# zlib level for the lists: 1 packs a million notes' lists in a sixth of the
+# time 6 takes, for a file about 7% bigger. Any level reads back the same.
+LEVEL = 1
+BULK_COPY = True  # copy untouched lists with numpy in one go (the same bytes as one by one)
 KEEP_CHUNKS = 64  # unpacked pieces kept at once (4 MB); older ones are unpacked again when wanted
 
 
@@ -174,7 +188,14 @@ class _Chunked:
 
     @staticmethod
     def pack(data: bytes) -> list:
-        return [zlib.compress(data[a:a + CHUNK], 6) for a in range(0, len(data), CHUNK)]
+        starts = range(0, len(data), CHUNK)
+        view = memoryview(data)
+        if len(starts) < 8:
+            return [zlib.compress(view[a:a + CHUNK], LEVEL) for a in starts]
+        # zlib lets go of the interpreter while it works, so pieces pack side by side
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+            return list(pool.map(lambda a: zlib.compress(view[a:a + CHUNK], LEVEL), starts))
 
 
 _INT_TYPES = (int,) if _np is None else (int, _np.integer)
@@ -328,6 +349,19 @@ class Words:
         if nid in self.lens:
             self._unlist(nid, old)
             self.total -= self.lens.pop(nid)
+        if self._packed is None and not self._pend and _kernels.Indexer is not None:
+            # the compiled core does the same steps, for ASCII text
+            n = _indexer().put(self.post, self.stat, self._arr, nid,
+                               f"{note.text} {note.subject} {note.kind} {note.tags}")
+            if n is not None:
+                self.lens[nid] = n
+                self.total += n
+                if version > 1:
+                    self.vers[nid] = version
+                else:
+                    self.vers.pop(nid, None)
+                self.changes += 1
+                return
         terms = note_terms(note)
         self.lens[nid] = n = sum(terms.values())
         self.total += n
@@ -582,7 +616,23 @@ class Words:
         offs, gaps = array("Q", [0]), array("I")
         tfs, most, fewest = bytearray(), array("I"), array("I")
         packed = self._packed
-        if packed and not self.dropped:  # words never touched: copy their lists as they are
+        if packed and not self.dropped and _np is not None and packed[0] and BULK_COPY:
+            # words never touched: copy their lists as they are, all at once
+            where, poffs, pgaps, ptfs, pmost, pfewest = packed
+            idx = _np.fromiter(where.values(), dtype=_np.int64, count=len(where))
+            po = _np.frombuffer(poffs, dtype=_np.uint64).astype(_np.int64)
+            a, b = po[idx], po[idx + 1]
+            size = b - a
+            end = _np.cumsum(size)
+            at = _np.arange(int(end[-1]), dtype=_np.int64) + _np.repeat(a - (end - size), size)
+            names.extend(where)
+            gaps.frombytes(_np.frombuffer(pgaps[0:4 * int(po[-1])], dtype=_np.uint32)[at].tobytes())
+            tfs.extend(_np.frombuffer(ptfs[0:int(po[-1])], dtype=_np.uint8)[at].tobytes())
+            most.frombytes(_np.frombuffer(pmost, dtype=_np.uint32)[idx].tobytes())
+            fewest.frombytes(_np.frombuffer(pfewest, dtype=_np.uint32)[idx].tobytes())
+            offs.frombytes(end.astype(_np.uint64).tobytes())
+            packed = None
+        elif packed and not self.dropped:  # words never touched: copy their lists as they are
             where, poffs, pgaps, ptfs, pmost, pfewest = packed
             for w, i in where.items():
                 a, b = poffs[i], poffs[i + 1]
@@ -595,7 +645,24 @@ class Words:
                 fewest.append(pfewest[i])
                 offs.append(len(gaps))
             packed = None
-        for w in list(self.post) + (list(packed[0]) if packed else []):
+        todo = list(self.post) + (list(packed[0]) if packed else [])
+        if _kernels.pack_lists is not None and type(lens) is _Lens and todo:
+            lists = [self._list(w) for w in todo]
+            g, t, kept = _kernels.pack_lists(lists, lens.a)
+            base = len(gaps)
+            gaps.frombytes(g)
+            tfs.extend(t)
+            ends = _np.cumsum(_np.frombuffer(kept, dtype=_np.uint32), dtype=_np.int64) + base
+            stat = self.stat
+            for w, n, e in zip(todo, array("I", kept), ends.tolist()):
+                if n:
+                    st = stat[w]
+                    names.append(w)
+                    most.append(min(st[0], 255))
+                    fewest.append(st[1])
+                    offs.append(e)
+            todo = []
+        for w in todo:
             d = self._list(w)
             ids = sorted(i for i in d if i in lens)
             if not ids:
@@ -620,7 +687,7 @@ class Words:
             "ids": ids.tobytes(), "lens": lens_bytes,
             "vers": self.vers,
         }
-        body = {"head": zlib.compress(pickle.dumps(head, 5), 6),
+        body = {"head": zlib.compress(pickle.dumps(head, 5), LEVEL),
                 "gaps": _Chunked.pack(gaps.tobytes()), "tfs": _Chunked.pack(bytes(tfs))}
         data = MAGIC + pickle.dumps(body, 5)
         tmp = f"{path}.{os.getpid()}.tmp"

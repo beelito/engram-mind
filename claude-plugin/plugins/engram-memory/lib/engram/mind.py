@@ -25,8 +25,10 @@ import itertools
 import math
 import os
 import re
+import sys
 import threading
 import time
+from array import array
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Iterable, Iterator, Sequence
@@ -761,6 +763,27 @@ class Mind:
         """The current note, read straight from its columns (no strengthening)."""
         return Note(*self._cx._values(nid))
 
+    def _fields(self, ids: list[int], *pos: int) -> list[list]:
+        """Some fields of many notes at once (positions in Note's order, 0 for
+        text), read straight from the columns: one list per position, in the
+        order of ``ids``. The same values :meth:`_val` gives, without making a
+        Note for each."""
+        cx = self._cx
+        pid, row = cx._pid, cx._row
+        pids = [pid[i] for i in ids]
+        one = pids[0] if pids else None
+        if one is not None and pids.count(one) == len(pids):
+            store = cx._stores[one]
+            rows = [row[i] for i in ids]
+            out = []
+            for q in pos:
+                col = store.cols[q]
+                vals, codes = col.values, col.codes
+                out.append([vals[codes[r]] for r in rows])
+            return out
+        got = [cx._values(i) for i in ids]
+        return [[v[q] for v in got] for q in pos]
+
     def _where(self, **cond: Any) -> set[int]:
         return {r.id for r in self._cx.find(Note, **cond)}
 
@@ -1015,8 +1038,9 @@ class Mind:
         with self.batch():
             hidden = self._where(status=one_of(*HIDDEN))
             groups: dict[str, list[int]] = {}
-            for nid in self._ids():
-                groups.setdefault(_norm(self._val(nid).text), []).append(nid)
+            ids = self._ids()
+            for nid, text in zip(ids, self._fields(ids, 0)[0]):
+                groups.setdefault(_norm(text), []).append(nid)
             for ids in groups.values():
                 if len(ids) < 2:
                     continue
@@ -1079,6 +1103,8 @@ class Mind:
         """
         self._fresh()
         hidden = self._where(status=one_of(*HIDDEN))
+        if _kernels.Gists is not None:
+            return self._similar_core(hidden, threshold, limit)
         sets: dict[int, frozenset[str]] = {}
         keys: dict[int, tuple] = {}
         for nid in self._ids():
@@ -1117,14 +1143,6 @@ class Mind:
                 got.append(nid)
             else:
                 byrare[pair] = [got, nid]
-        parent = {nid: nid for nid in sets}
-
-        def root(x: int) -> int:
-            while parent[x] != x:
-                parent[x] = parent[parent[x]]
-                x = parent[x]
-            return x
-
         pairs: dict[tuple[int, int], float] = {}
         for nid, toks in sets.items():
             key, core = keys[nid], toks - _LIGHT
@@ -1147,9 +1165,44 @@ class Mind:
                         score = _likeness(sets[pair[0]], sets[pair[1]], w)
                         if score >= threshold:
                             pairs[pair] = score
-                            ra, rb = root(nid), root(other)
-                            if ra != rb:
-                                parent[max(ra, rb)] = min(ra, rb)
+        return self._near_groups(pairs, lambda a, b: _likeness(sets[a], sets[b], w), threshold, limit)
+
+    def _similar_core(self, hidden: set[int], threshold: float, limit: int | None) -> list[list[Hit]]:
+        """:meth:`similar` with the compiled core: the same groups and scores.
+        The core makes every note's gist and finds the pairs; the guard (numbers,
+        days, "not") is checked here, only for notes in some pair."""
+        ids = [i for i in self._ids() if i not in hidden]
+        texts, = self._fields(ids, 0)
+        g = _gists(texts)
+        el, dfa = _eligible(g, None)
+        a, b, sc = g.near_pairs(el, dfa, threshold)
+        A, B, S = _u32(a), _u32(b), array("d")
+        S.frombytes(sc)
+        keys: dict[int, tuple] = {}
+        for k in set(A) | set(B):
+            keys[k] = _guard(texts[k])
+        pairs = {(ids[x], ids[y]): score for x, y, score in zip(A, B, S) if keys[x] == keys[y]}
+        at = {nid: k for k, nid in enumerate(ids)}
+        return self._near_groups(pairs, lambda x, y: g.likeness(at[x], at[y]), threshold, limit)
+
+    def _near_groups(self, pairs: dict[tuple[int, int], float], like: Callable[[int, int], float],
+                     threshold: float, limit: int | None) -> list[list[Hit]]:
+        """:meth:`similar`'s groups from its pairs (first id lower, score at
+        least ``threshold``): notes joined by pairs, then split so each group
+        holds only near repeats of its first note."""
+        parent: dict[int, int] = {}
+
+        def root(x: int) -> int:
+            parent.setdefault(x, x)
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
+
+        for a, b in pairs:
+            ra, rb = root(a), root(b)
+            if ra != rb:
+                parent[max(ra, rb)] = min(ra, rb)
         groups: dict[int, set[int]] = defaultdict(set)
         for a, b in pairs:
             groups[root(a)].update((a, b))
@@ -1161,7 +1214,7 @@ class Mind:
             left = sorted(members)
             while len(left) > 1:
                 first, rest = left[0], left[1:]
-                near = [(x, pairs.get((first, x)) or _likeness(sets[first], sets[x], w)) for x in rest]
+                near = [(x, pairs.get((first, x)) or like(first, x)) for x in rest]
                 near = [(x, sc) for x, sc in near if sc >= threshold]
                 if near:
                     hits = [self._hit(first, self._val(first), 1.0, now)]
@@ -1185,6 +1238,12 @@ class Mind:
         """
         self._fresh()
         hidden = self._where(status=one_of(*HIDDEN))
+        if _kernels.Gists is not None:
+            return self._correction_hits(self._corrections_core(hidden), limit)
+        return self._correction_hits(self._corrections_py(hidden), limit)
+
+    def _corrections_py(self, hidden: set[int]) -> list[tuple[int, int, float]]:
+        """:meth:`corrections`' pairs (earlier id, later id, score), in Python."""
         info: dict[int, tuple] = {}
         for nid in self._ids():
             if nid in hidden:
@@ -1222,7 +1281,41 @@ class Mind:
                     score = _correction(core, key, note, oc, ok, on, w)
                     if score:
                         found.append((nid, other, score))
-        return self._correction_hits(found, limit)
+        return found
+
+    def _corrections_core(self, hidden: set[int]) -> list[tuple[int, int, float]]:
+        """:meth:`corrections`' pairs (earlier id, later id, score) with the
+        compiled core: the same pairs and scores."""
+        ids = [i for i in self._ids() if i not in hidden]
+        texts, kinds, subjects = self._fields(ids, 0, 1, 2)
+        secs = [_section(t) if t[:1] == "[" else (None, t) for t in texts]
+        bodies = [b for _, b in secs]
+        g = _gists(bodies)
+        g.drop_core_words(_NEG)
+        el, dfa = _eligible(g, [b.startswith("|") for b in bodies])
+        codes: dict[Any, int] = {}
+
+        def code(x: Any) -> int:
+            got = codes.get(x)
+            if got is None:
+                got = codes[x] = len(codes) + 1
+            return got
+
+        kind = array("I", [code(("k", k)) for k in kinds])
+        subj = array("I", [code(("s", x.casefold())) if x else 0 for x in subjects])
+        sect = array("I", [0 if lab is None else code(("l", lab)) for lab, _ in secs])
+        gc, gkeys = _kernels.guards(bodies)
+        key = _u32(gc)
+        known = {k: c for c, k in enumerate(gkeys)}
+        for k, c in enumerate(key):
+            if c == 0xFFFFFFFF and el[k]:  # not plain ASCII: Python's own guard
+                t = _guard(bodies[k])
+                name = "\x01".join(t[0]) + "\x02" + "\x01".join(t[1]) + "\x02" + ("1" if t[2] else "0")
+                key[k] = known.setdefault(name, len(known))
+        a, b, sc = g.correction_pairs(el, dfa, kind, subj, sect, key)
+        S = array("d")
+        S.frombytes(sc)
+        return [(ids[x], ids[y], score) for x, y, score in zip(_u32(a), _u32(b), S)]
 
     def _corrections_only(self, found: list[tuple[int, int, float]]) -> list[tuple[int, int, float]]:
         """Keep the pairs that read as a later note correcting an earlier one.
@@ -1746,6 +1839,12 @@ class Mind:
     def _priors(self, ids, now: float):
         """_prior for many notes at once (a numpy array of ids), to the last
         bit the same: the same steps on the same numbers."""
+        s = self._strengths(ids, now)
+        return s / (s + 1.0)
+
+    def _strengths(self, ids, now: float):
+        """Cortex._strength for many notes at once (a numpy array of ids), to
+        the last bit the same."""
         np, cx = _meaning_mod._np, self._cx
         strength = np.frombuffer(cx._str, dtype=np.float64)
         s = strength[ids]
@@ -1760,7 +1859,7 @@ class Mind:
                 keep = np.isin(ids, np.fromiter(held, np.int64, len(held)))
                 decayed = np.where(keep, s, decayed)
             s = decayed
-        return s / (s + 1.0)
+        return s
 
     def _prior(self, nid: int, now: float) -> float:
         """How much a note counts before any words: its strength, 0..1."""
@@ -2159,7 +2258,8 @@ class Mind:
             block = [f"\n{title}:"]
             room = min(budget - size, cap) - len(title) - 3
             used = 0
-            for n, i in enumerate(sorted(ids, key=lambda i: -key(i))):
+            many = (lambda a: self._strengths(a, now)) if key is strength else self._last_changed
+            for n, i in enumerate(self._by_key(ids, key, many)):
                 if room - used < 40:  # no room for another line: count the rest
                     left += len(ids) - n
                     break
@@ -2180,6 +2280,48 @@ class Mind:
         if left:
             lines.append(f"\n({left} more not shown. Use recall to find them.)")
         return "\n".join(lines)
+
+    def _last_changed(self, ids):
+        """Cortex._times(i)[-1] for a numpy array of ids: when each note last
+        changed."""
+        np, cx = _meaning_mod._np, self._cx
+        out = np.frombuffer(cx._enc, dtype=np.float64)[ids]
+        hist = cx._history
+        if hist:
+            if len(hist) < len(ids):
+                keys = np.fromiter(hist, dtype=np.int64, count=len(hist))
+                pos = np.flatnonzero(np.isin(ids, keys))
+            else:
+                pos = range(len(ids))
+            for p in pos:
+                kept = hist.get(int(ids[p]))
+                if kept:
+                    out[p] = (kept[-1] if type(kept) is list else kept)[0]
+        return out
+
+    @staticmethod
+    def _by_key(ids: set[int], key: Any, many: Any = None) -> Iterator[int]:
+        """``sorted(ids, key=lambda i: -key(i))``, given a piece at a time.
+
+        With ``many`` (the same key for a numpy array of ids at once) and a
+        big set, only the front of the order is sorted: the ``m`` biggest
+        keys, ties included, are found with a partition, which is exactly
+        the start of the full stable sort. If more is read, ``m`` grows."""
+        np = _meaning_mod._np
+        if many is None or np is None or len(ids) < 4096:
+            yield from sorted(ids, key=lambda i: -key(i))
+            return
+        arr = np.fromiter(ids, dtype=np.int64, count=len(ids))
+        neg = -np.asarray(many(arr), dtype=np.float64)
+        done, m = 0, 64
+        while True:
+            if m >= len(arr):
+                yield from arr[np.argsort(neg, kind="stable")][done:].tolist()
+                return
+            cut = np.partition(neg, m)[m]
+            sel = np.flatnonzero(neg <= cut)  # every key at least the cut, in set order
+            yield from arr[sel[np.argsort(neg[sel], kind="stable")]][done:].tolist()
+            done, m = len(sel), m * 8
 
     def _about(self, subject: str) -> set[int]:
         """Notes about a subject: their subject is it (ignoring case), or
@@ -2388,14 +2530,14 @@ def _likeness(a: frozenset[str], b: frozenset[str], w: dict[str, float],
     if only_a and only_b and not swaps and not (only_a <= _LIGHT and only_b <= _LIGHT):
         return 0.0
     both = a & b
-    shared = sum(w[t] for t in both)
+    shared = sum(w[t] for t in sorted(both))
     if not shared:
         return 0.0
     if not swaps:
         names = [w[t] for t in only_a | only_b if _IDENT.fullmatch(t) or any(c.isdigit() for c in t)]
         if names and max(names) > max(w[t] for t in both):
             return 0.0  # the extra is a name rarer than anything shared: a narrower fact
-    extra = sum(w[t] for t in only_a) + sum(w[t] for t in only_b)
+    extra = sum(w[t] for t in sorted(only_a)) + sum(w[t] for t in sorted(only_b))
     if not (only_a and only_b):
         extra *= 0.5  # saying a little more is closer than saying something else
     return shared / (shared + extra)
@@ -2411,6 +2553,48 @@ def _core(toks: frozenset[str]) -> frozenset[str]:
     numbers, days and months, and words that say no."""
     return frozenset(t for t in toks if not (any(c.isdigit() for c in t) or t in _NEG
                                              or _DAYS.fullmatch(t)))
+
+
+# Python adds floats with compensation from 3.12 on; the core adds the same way
+_SUM_COMPENSATED = sys.version_info >= (3, 12)
+
+
+def _u32(data: bytes) -> array:
+    out = array("I")
+    out.frombytes(data)
+    return out
+
+
+def _gists(texts: list[str]) -> Any:
+    """The compiled core's gists of ``texts``, the same as :func:`_gist`. The
+    core reads plain ASCII itself; any other text it is handed as the gist
+    Python makes, since only Python folds accents and reads other scripts."""
+    items: list = []
+    digits: set[str] = set()
+    for t in texts:
+        if t.isascii():
+            items.append(t)
+        else:
+            g = _gist(t)
+            items.append(list(g))
+            digits.update(w for w in g if not w.isascii() and any(c.isdigit() for c in w))
+    return _kernels.Gists(items, _STOP, _LIGHT, _SUM_COMPENSATED, digits)
+
+
+def _eligible(g: Any, skip: list[bool] | None) -> tuple[bytes, array]:
+    """For the core's searches: which notes are compared (two or more words
+    that are not light, and not skipped) and how many of those hold each word
+    (whose weights are then set, as the Python versions work them out)."""
+    heavy = _u32(g.heavy_counts())
+    if skip is None:
+        el = bytes(1 if h >= 2 else 0 for h in heavy)
+    else:
+        el = bytes(1 if h >= 2 and not sk else 0 for h, sk in zip(heavy, skip))
+    dfa = _u32(g.doc_counts(el))
+    n = el.count(1) or 1
+    g.set_weights(array("d", [math.log(1 + n / c) * (_LIGHT_WEIGHT if t in _LIGHT else 1.0) if c else 0.0
+                              for t, c in zip(g.vocab(), dfa)]))
+    return el, dfa
 
 
 CORRECTION = 0.6  # least likeness, outside a changed number, day or "not", for a correction
@@ -2444,8 +2628,8 @@ def _correction(a: frozenset[str], ka: tuple, na: Note, b: frozenset[str], kb: t
         if parts(only_a) & parts(only_b):
             return 0.0  # read_csr and write_csr: two things, not one changed
         # the traded words are the detail: the rest must outweigh either side's
-        shared = sum(w[t] for t in a & b)
-        traded = max(sum(w[t] for t in a - b), sum(w[t] for t in b - a))
+        shared = sum(w[t] for t in sorted(a & b))
+        traded = max(sum(w[t] for t in sorted(a - b)), sum(w[t] for t in sorted(b - a)))
         score = shared / (shared + traded) if shared else 0.0
         return score if score >= TRADE else 0.0
     score = _likeness(a, b, w, swaps=True)

@@ -422,6 +422,20 @@ with mind.session() as s:        # work in a branch, merge back at the end
   characters. A few other languages' commonest words are skipped like
   English ones. English results are the same as before.
 
+- **Faster upkeep** (next): the work that compares every note with every other
+  (`similar`, `corrections`, and so `dedupe(near=True)` and `sleep`) runs in
+  the Rust core: each note's words become a short sorted list of numbers once,
+  and the comparisons walk those lists. At 1,000,000 notes, `corrections` went
+  from 385 s to 17 s, `similar` from 44 s to 6 s and the sleep preview from 49
+  s to 12 s, with peak memory down from 2.9 GB to 1.6 GB. Adding notes to the
+  word index and packing its copy on disk run in the core too (importing
+  300,000 notes: 48 s to 27 s), its copy is compressed faster (closing a
+  1,000,000-note memory: 7.9 s to 1.7 s), and `briefing` sorts only the notes
+  it can show (1.2 s to 0.8 s). The answers are the same to the last bit, with
+  or without the core; notes in other languages give the same answers too;
+  LongMemEval gave the same answer to every question (91.9% with meaning
+  search, 93.5% with the reranker).
+
 ### Connect it to an AI client
 
 Install once on the computer that runs the client:

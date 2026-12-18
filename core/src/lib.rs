@@ -11,6 +11,9 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyBytes, PyDict};
 
+mod gist;
+mod words;
+
 /// A read-only view of a buffer of u32. The buffer stays alive (and the GIL
 /// held) for the whole call, so the slice is valid while we use it.
 fn view<'a>(buf: &'a PyBuffer<u32>) -> PyResult<&'a [u32]> {
@@ -602,5 +605,12 @@ fn engram_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(dot_q8, m)?)?;
     m.add_function(wrap_pyfunction!(decayed, m)?)?;
     m.add_function(wrap_pyfunction!(score_words, m)?)?;
+    m.add("GIST", 2)?; // the near-repeat and correction searches (gist.rs; 2: gists made in Python)
+    m.add_class::<gist::Gists>()?;
+    m.add_function(wrap_pyfunction!(gist::guards, m)?)?;
+    m.add_function(wrap_pyfunction!(gist::py_sum, m)?)?;
+    m.add("WORDS", 1)?;
+    m.add_function(wrap_pyfunction!(words::pack_lists, m)?)?;
+    m.add_class::<words::Indexer>()?;
     Ok(())
 }
