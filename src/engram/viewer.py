@@ -209,9 +209,7 @@ class Viewer:
                                 if len(ids) < 8 else "Topics are saved once this store's vectors are "
                                 "next written; reopen the store with meaning search on."}
                 return self._topics
-            dim = vec.dim or 0
-            flat = np.frombuffer(vec._flat, dtype=np.float32).reshape(-1, dim)
-            rows = flat[[vec._row[i] for i in ids]]
+            rows = vec._rows_f32([vec._row[i] for i in ids])
             k = max(2, min(len(ids) // 4, int(round(len(ids) ** 0.5))))
             cent = _deep.train(rows, k)
             lab = _deep.assign(cent, rows)

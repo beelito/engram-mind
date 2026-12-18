@@ -25,6 +25,7 @@ import itertools
 import math
 import os
 import re
+import threading
 import time
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field, replace
@@ -34,11 +35,10 @@ from ._types import CannotRecall, EngramError, EngramRef, Forgotten
 from ._words import _WORD as _WORDRE, STOP as _STOP, Words as _Words, note_terms, words  # noqa: F401
 from .cortex import Cortex
 from .meaning import BATCH as _EMBED_BATCH, Vectors as _Vectors, embed_many as _embed_many, \
-    embed_query as _embed_query, name_of as _name_of
+    embed_query as _embed_query, fingerprint as _fingerprint, name_of as _name_of
 from . import meaning as _meaning_mod
+from . import _kernels
 
-_HALF_POW = (_meaning_mod._np.frompyfunc(math.pow, 2, 1)
-             if _meaning_mod._np is not None else None)  # pow over numpy arrays, one C call each
 from .query import one_of
 
 try:  # file locks, where the system has them
@@ -82,6 +82,8 @@ PIN = "pinned"
 
 DAY = 86400.0
 COMPACT_AT = 1 << 20  # rewrite the file once appended saves pass this and the rest of the file
+RERANK_GAP = 0.25  # see Mind's rerank_gap
+FOLD_SHARE = 0.1  # at close or a batch's end: also rewrite it once they pass this share of the rest, so the next open reads one snapshot instead of replaying many saves
 
 
 @dataclass(frozen=True)
@@ -302,6 +304,66 @@ class _Ids:
         return iter(self._list)
 
 
+class _Background:
+    """Vectors made on a thread of their own for notes as they are written.
+    The thread only calls the embed function and keeps what it gives, by note
+    id with the text's fingerprint; the vectors are put in place by the next
+    catch-up (_meaning), which takes the ones still matching their note's text
+    and waits for any being made. A failing embed function is left to that
+    catch-up, which calls it again and reports the error."""
+
+    IDLE = 30.0  # seconds with nothing to do before the thread ends
+
+    def __init__(self, embed: Callable) -> None:
+        self.embed = embed
+        self.cv = threading.Condition()
+        self.todo: list[tuple[int, str]] = []
+        self.done: dict[int, tuple[int, Sequence[float]]] = {}
+        self.busy = False
+        self.thread: threading.Thread | None = None
+
+    def add(self, nid: int, text: str) -> None:
+        with self.cv:
+            self.todo.append((nid, text))
+            if self.thread is None:
+                self.thread = threading.Thread(target=self._run, name="engram-embed", daemon=True)
+                self.thread.start()
+            self.cv.notify()
+
+    def _run(self) -> None:
+        while True:
+            with self.cv:
+                if not self.todo and not self.cv.wait_for(lambda: self.todo, timeout=self.IDLE):
+                    self.thread = None
+                    return
+                part, self.todo = self.todo[:_EMBED_BATCH], self.todo[_EMBED_BATCH:]
+                self.busy = True
+            try:
+                vecs = list(_embed_many(self.embed, [t for _, t in part]))
+            except Exception:  # noqa: BLE001 - the catch-up embeds these itself
+                vecs = None
+            with self.cv:
+                self.busy = False
+                if vecs is not None and len(vecs) == len(part):
+                    for (nid, text), v in zip(part, vecs):
+                        self.done[nid] = (_fingerprint(text), v)
+                self.cv.notify_all()
+
+    def wait(self) -> None:
+        """Until every note handed over has been embedded (or failed)."""
+        with self.cv:
+            self.cv.wait_for(lambda: not self.todo and not self.busy)
+
+    def pending(self) -> bool:
+        with self.cv:
+            return bool(self.todo or self.busy or self.done)
+
+    def take(self, nid: int, text: str) -> Sequence[float] | None:
+        with self.cv:
+            got = self.done.pop(nid, None)
+        return got[1] if got is not None and got[0] == _fingerprint(text) else None
+
+
 class Mind:
     """Long-term memory for AI sessions.
 
@@ -325,6 +387,17 @@ class Mind:
             ``embed`` (seconds on a CPU), and much better at picking the
             message that answers the question.
         rerank_top: how many of the best notes the reranker reads.
+        embed_in_background: with ``embed``, a new note's vector is made on a
+            thread of its own right after it is written, so the write returns
+            at once and the next recall finds the vector ready (the embed
+            function is then called from that thread too). False makes them
+            at the next recall, as before.
+        rerank_gap: the reranker is asked only when the best notes are close:
+            when the best note's score leads the third best's by this much or
+            more, recall keeps its own order and skips the reranker (and its
+            second or so). None asks it every time. The default was tuned on
+            half of LongMemEval-S and checked on the other half: it skipped
+            the reranker on 39% of questions there, with no loss.
         place: where the memory is being used (a project or repository's
             name). With ``embed`` and a large memory, each place learns which
             topics it uses most, and they are read from disk ahead of time
@@ -336,7 +409,8 @@ class Mind:
                  embed: Callable[[str], Sequence[float]] | None = None,
                  meaning_weight: float = 0.5,
                  rerank: Callable[[str, list[str]], Sequence[float]] | None = None,
-                 rerank_top: int = 30, place: str | None = None,
+                 rerank_top: int = 30, rerank_gap: float | None = RERANK_GAP,
+                 embed_in_background: bool = True, place: str | None = None,
                  clock: Callable[[], float] = time.time, _cortex: Cortex | None = None) -> None:
         self.path = None if path is None else os.fspath(path)
         self.place = place
@@ -349,6 +423,9 @@ class Mind:
         if rerank_top < 1:
             raise ValueError("rerank_top is at least 1")
         self.rerank_top = rerank_top
+        self.rerank_gap = rerank_gap
+        self.embed_in_background = embed_in_background
+        self._bg: _Background | None = None  # vectors being made for notes just written
         self.clock = clock
         self._seen: tuple[int, int, int] | None = None
         self._index: _Words | None = None
@@ -420,22 +497,35 @@ class Mind:
             finally:
                 _unlock(lock)
 
-    def _save(self, compact: bool = False, since: int | None = None) -> None:
+    def _save(self, compact: bool = False, since: int | None = None, fold: bool = False) -> None:
         """Append what changed; rewrite the file whole once the appended part
         outgrows what it was when opened or last rewritten (forgotten notes
         and old saves are then dropped from it). After a big import (big) the
         file is rewritten once the appended part is half that, so the fold
         happens inside the import, where a wait is expected, and not in the
         first ordinary write after it. since is where the file ended when the
-        batch began; a batch that added more than COMPACT_AT is big."""
+        batch began; a batch that added more than COMPACT_AT is big. With
+        fold (at a batch's end, and at close) the file is rewritten once the
+        appended part passes FOLD_SHARE of the rest: opening a file replays
+        every appended save, which at a million notes took longer than reading
+        the rest of it."""
         self._cx.save(self.path, compact=compact)
         disk = self._cx._disk
         if not compact and disk is not None and disk.ident is not None:
-            grown = disk.end - disk.base
-            big = since is not None and 0 < since and disk.end - since > COMPACT_AT
-            if grown > COMPACT_AT and grown * (2 if big else 1) > disk.base:
+            if self._grown(since, fold):
                 self._cx.save(self.path, compact=True)
         self._seen = self._stat()
+
+    def _grown(self, since: int | None = None, fold: bool = False) -> bool:
+        """Whether the saves appended to the file call for rewriting it whole."""
+        disk = self._cx._disk if self._cx is not None else None
+        if disk is None or disk.ident is None:
+            return False
+        grown = disk.end - disk.base
+        if grown <= COMPACT_AT:
+            return False
+        big = since is not None and 0 < since and disk.end - since > COMPACT_AT
+        return grown * (2 if big else 1) > disk.base or (fold and grown > FOLD_SHARE * disk.base)
 
     @contextlib.contextmanager
     def batch(self) -> Iterator["Mind"]:
@@ -471,7 +561,7 @@ class Mind:
                     yield self
                 finally:
                     self._batching = False
-                    self._save(since=start)
+                    self._save(since=start, fold=True)
                     idx = self._words() if self._ids() else None
                     # the index is written whole, so a big memory imported in
                     # many batches saves it once its changes are a fair share
@@ -509,8 +599,27 @@ class Mind:
         return before, os.path.getsize(self.path)
 
     def close(self) -> None:
+        if self.path and not self._batching and self._grown(fold=True):
+            try:  # fold the appended saves, so the next open is quick
+                with open(self.path + ".lock", "a+") as lock:
+                    _lock(lock)
+                    try:
+                        self._fresh()
+                        if self._grown(fold=True):
+                            self._save(compact=True)
+                    finally:
+                        _unlock(lock)
+            except OSError:  # a read-only folder: the next open replays them
+                pass
         if self._index is not None and self._index.changes:
             self._save_words()
+        bg = self._bg
+        if bg is not None and self.embed is not None and self.path and bg.pending():
+            try:  # keep the vectors already made in the background
+                self._meaning(finish=False)
+            except Exception:  # noqa: BLE001 - the next recall makes them again
+                pass
+        self._bg = None
         if self._mvec is not None and (self._mvec.changes or self._mvec.heat_changed):
             self._save_vectors()
         if self._cx is not None:
@@ -532,9 +641,13 @@ class Mind:
             except OSError:  # a read-only folder: they are made again next time
                 pass
 
-    def _meaning(self, progress: Callable[[int, int], Any] | None = None) -> _Vectors:
+    def _meaning(self, progress: Callable[[int, int], Any] | None = None,
+                 finish: bool = True) -> _Vectors:
         """The meaning vectors, read from beside the file and brought up to
         date: new and changed notes are embedded, forgotten ones dropped.
+        With ``finish`` false (at close) only the vectors already made in the
+        background are put in place; nothing waits and nothing is embedded,
+        so the next catch-up does the rest.
 
         After the first catch-up only the notes written since are looked at:
         the store keeps a list of the records each write touched."""
@@ -561,6 +674,24 @@ class Mind:
                         todo.append((nid, text))
                 else:
                     vec.drop(nid)
+        bg = self._bg
+        if bg is not None and todo:  # vectors made while the notes were written
+            if finish:
+                bg.wait()
+            left = []
+            for nid, text in todo:
+                v = bg.take(nid, text) if bg.embed is self.embed else None
+                if v is None:
+                    left.append((nid, text))
+                else:
+                    vec.put(nid, text, v)
+            self._mready = len(todo) - len(left)
+            todo_all, todo = todo, left
+        else:
+            todo_all = todo
+            self._mready = 0
+        if not finish:
+            return vec
         for a in range(0, len(todo), _EMBED_BATCH):
             part = todo[a:a + _EMBED_BATCH]
             for (nid, text), v in zip(part, _embed_many(self.embed, [t for _, t in part])):
@@ -568,9 +699,11 @@ class Mind:
             if vec.changes >= SAVE_VECTORS_EVERY:  # a long catch-up keeps what it has done
                 self._save_vectors()
             if progress is not None:
-                progress(min(a + _EMBED_BATCH, len(todo)), len(todo))
-        self._membedded = len(todo)
-        if len(todo) >= 200:  # a big catch-up: save it so the next open skips it
+                progress(self._mready + min(a + _EMBED_BATCH, len(todo)), len(todo_all))
+        if progress is not None and todo_all and not todo:  # all made in the background
+            progress(len(todo_all), len(todo_all))
+        self._membedded = len(todo_all)
+        if len(todo_all) >= 200:  # a big catch-up: save it so the next open skips it
             self._save_vectors()
         return vec
 
@@ -756,6 +889,10 @@ class Mind:
                 self._texts.setdefault(_norm(note.text), ref.id)
             if self._index is not None and ref.id not in self._index.lens:
                 self._index.put(ref.id, note, version=self._ver(ref.id))
+        if self.embed is not None and self.embed_in_background:
+            if self._bg is None or self._bg.embed is not self.embed:
+                self._bg = _Background(self.embed)
+            self._bg.add(ref.id, note.text)
         return ref.id
 
     def _same_text(self, text: str) -> int | None:
@@ -1610,13 +1747,13 @@ class Mind:
         """_prior for many notes at once (a numpy array of ids), to the last
         bit the same: the same steps on the same numbers."""
         np, cx = _meaning_mod._np, self._cx
-        s = np.frombuffer(cx._str, dtype=np.float64)[ids]
+        strength = np.frombuffer(cx._str, dtype=np.float64)
+        s = strength[ids]
         if cx.half_life is not None:
-            touch = np.frombuffer(cx._touch, dtype=np.float64)[ids]
-            # the power is taken with Python's own (the C library's pow, as
-            # _strength uses), as numpy's may differ in the last bit
-            gone = np.maximum(0.0, now - touch) / cx.half_life
-            decayed = s * _HALF_POW(0.5, gone).astype(np.float64)
+            # the power is taken with the C library's pow (as _strength uses),
+            # as numpy's may differ in the last bit
+            decayed = _kernels.decayed(strength, np.frombuffer(cx._touch, dtype=np.float64),
+                                       ids, now, cx.half_life)
             frozen = cx._frozen
             held = frozen() if frozen is not None else None
             if held:
@@ -1660,7 +1797,7 @@ class Mind:
                 if len(picked) == limit and scored[picked[-1][0]] >= 0.8 * cut + 0.2:
                     break
                 k = None if k * 4 >= len(ids) else k * 4
-            if self.rerank is not None and scored:
+            if self.rerank is not None and scored and self._close_call(scored):
                 picked = self._reranked(query, scored, want, limit)
             via: dict[int, int] = {}
             if spread:
@@ -1683,6 +1820,15 @@ class Mind:
                 picked = self._pick(scored, want, limit)
             via = {}
         return [self._hit(i, note, scored[i], now, via.get(i)) for i, note in picked]
+
+    def _close_call(self, scored: dict[int, float]) -> bool:
+        """Whether the best notes are close enough to ask the reranker: the
+        best note leads the third best by less than rerank_gap."""
+        gap = self.rerank_gap
+        if gap is None or len(scored) < 3:
+            return True
+        top = heapq.nlargest(3, scored.values())
+        return top[0] - top[2] < gap
 
     def _reranked(self, query: str, scored: dict[int, float], want, limit: int
                   ) -> list[tuple[int, Note]]:

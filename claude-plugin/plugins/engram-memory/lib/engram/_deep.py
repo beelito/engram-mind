@@ -4,7 +4,9 @@ A brain does not hold every memory ready at once. It keeps a faint trace of
 each, finds the few that fit by that trace, and only then brings them back in
 full. The deep layer works the same way:
 
-* **On disk, by topic.** Every vector, as 16-bit floats, with the notes sorted
+* **On disk, by topic.** Every vector, as 8-bit numbers with one scale per
+  vector (a byte a number: half of 16-bit floats, a quarter of 32-bit ones,
+  and cosine scores within about 0.001 of the exact ones), with the notes sorted
   into topics (groups of notes whose meanings lie close together), so a
   topic's vectors sit side by side in the file. The file is memory-mapped: the
   operating system reads a part only when it is touched, and can let it go
@@ -29,17 +31,37 @@ import time
 from collections import OrderedDict
 from typing import Any
 
+from . import _kernels
+
 try:
     import numpy as _np
 except ImportError:  # pragma: no cover - depends on the machine
     _np = None
 
-MAGIC = b"ENGRAM-VECTORS 3\n"
+MAGIC = b"ENGRAM-VECTORS 4\n"  # 8-bit vectors with a scale each
+MAGIC3 = b"ENGRAM-VECTORS 3\n"  # 16-bit floats: still read
 HEAD = 4096  # the header line is padded to this many bytes
 ALIGN = 64
 RESCORE = 5000  # notes whose gist is closest get their full vectors read and scored exactly: at a million notes this keeps every planted fact the exact search finds
 KEEP_MB = 64  # topics in use kept warm in the system's file cache, the least used dropped past this
 _PAGE = mmap.PAGESIZE
+
+
+def quantize(rows: Any) -> tuple[Any, Any]:
+    """Rows of 32-bit floats as 8-bit numbers and a scale each: row r is about
+    ``q8[r] * scale[r]``. The largest number of each row becomes +-127, so a
+    row's rounding error is under 1/254 of its largest number."""
+    np = _np
+    rows = np.asarray(rows, dtype=np.float32)
+    top = np.abs(rows).max(axis=1) if rows.size else np.zeros(len(rows), np.float32)
+    scale = np.where(top > 0, top / 127.0, 1.0).astype(np.float32)
+    q8 = np.clip(np.rint(rows / scale[:, None]), -127, 127).astype(np.int8)
+    return q8, scale
+
+
+def is_deep(data: Any) -> bool:
+    """Whether a file starts like a deep layer (of either layout)."""
+    return data[:len(MAGIC)] in (MAGIC, MAGIC3)
 
 
 def topics_for(n: int) -> int:
@@ -106,7 +128,7 @@ def write(path: str, head: dict, cent: Any, labels: Any, ids: Any, fps: Any, row
     words = (dim + 63) // 64
     at, off = HEAD, {}
     for name, size in (("cent", k * dim * 4), ("starts", (k + 1) * 8), ("ids", n * 8), ("fps", n * 4),
-                       ("bits", words * n * 8), ("half", n * dim * 2)):
+                       ("bits", words * n * 8), ("q8", n * dim), ("scale", n * 4)):
         at = _aligned(at)
         off[name] = at
         at += size
@@ -130,12 +152,16 @@ def write(path: str, head: dict, cent: Any, labels: Any, ids: Any, fps: Any, row
             f.write(np.asarray(fps)[order].astype("<u4").tobytes())
             step = 65536
             bits = np.empty((words, n), dtype="<u8")
-            f.seek(off["half"])
+            scale = np.empty(n, dtype="<f4")
+            f.seek(off["q8"])
             for a in range(0, n, step):
-                part = rows_of(order[a:a + step])
-                half = np.ascontiguousarray(part, dtype="<f2")
-                bits[:, a:a + len(half)] = sketch(half.astype(np.float32)).T
-                f.write(half.tobytes())
+                part = np.asarray(rows_of(order[a:a + step]), dtype=np.float32)
+                q8, sc = quantize(part)
+                scale[a:a + len(part)] = sc
+                bits[:, a:a + len(part)] = sketch(part).T
+                f.write(q8.tobytes())
+            f.seek(off["scale"])
+            f.write(scale.tobytes())
             f.seek(off["bits"])
             f.write(bits.tobytes())
         return tmp
@@ -149,7 +175,7 @@ def write(path: str, head: dict, cent: Any, labels: Any, ids: Any, fps: Any, row
 
 def head_of(data: Any) -> tuple[dict, int] | None:
     """The header of a deep file (and where its appended changes start)."""
-    if data[:len(MAGIC)] != MAGIC:
+    if not is_deep(data):
         return None
     end = data.find(b"\n", len(MAGIC))
     if end < 0:
@@ -177,7 +203,14 @@ class Deep:
         self.ids = arr("ids", "<i8", n)  # these stay in the file
         self.fps = arr("fps", "<u4", n)
         self.bits = arr("bits", "<u8", words * n).reshape(words, n)
-        self.half = arr("half", "<f2", n * dim).reshape(n, dim)
+        self.q8 = self.scale = self.half = None
+        if "q8" in off:  # 8-bit: a byte a number, and a scale per row
+            self.q8 = arr("q8", "<i1", n * dim).reshape(n, dim)
+            self.scale = arr("scale", "<f4", n)
+            self._base, self._per = off["q8"], dim
+        else:  # an older file: 16-bit floats
+            self.half = arr("half", "<f2", n * dim).reshape(n, dim)
+            self._base, self._per = off["half"], dim * 2
         top = int(self.ids.max()) + 1 if n else 0
         self.where = np.full(top, -1, dtype=np.int32)  # note id -> row
         self.where[self.ids] = np.arange(n, dtype=np.int32)
@@ -198,7 +231,16 @@ class Deep:
 
     def vectors(self, rows: Any) -> Any:
         """Full vectors of some rows (sorted), as 32-bit floats."""
-        return self.half[rows].astype(_np.float32)
+        if self.q8 is None:
+            return self.half[rows].astype(_np.float32)
+        return self.q8[rows].astype(_np.float32) * self.scale[rows][:, None]
+
+    def scores(self, rows: Any, q: Any) -> Any:
+        """Cosine similarity of the query with some rows' full vectors (sorted
+        rows read from the file in order): one 32-bit float each."""
+        if self.q8 is None:
+            return self.half[rows].astype(_np.float32) @ q
+        return _kernels.dot_q8(self.q8, self.dim, self.scale, q, rows)
 
     # ------------------------------------------------------------ search
     def distances(self, q: Any, rows: Any = None) -> Any:
@@ -222,6 +264,12 @@ class Deep:
             np.bitwise_count(buf, out=part)
             acc += part
         return acc
+
+    def nearest_all(self, q: Any, want: int, alive: Any | None) -> Any:
+        """distances() of every note then nearest(), in one pass (compiled
+        when the core is installed). Sorted rows."""
+        qb = sketch(q.reshape(1, -1))[0]
+        return _kernels.hamming_top(self.bits, len(qb), qb, want, alive).astype(_np.int64)
 
     def nearest(self, acc: Any, want: int, alive: Any | None) -> Any:
         """The rows with the ``want`` smallest distances (or a few more at a
@@ -257,7 +305,7 @@ class Deep:
         self._advise(range(self.k), getattr(mmap, "MADV_DONTNEED", None))
 
     def _bytes(self, t: int) -> int:
-        return int(self.size[t]) * self.dim * 2
+        return int(self.size[t]) * self._per
 
     def warm(self, topics: list[int]) -> None:
         """Read some topics' vectors ahead, as they are likely to be wanted."""
@@ -274,7 +322,7 @@ class Deep:
         if how is None or not hasattr(self.mm, "madvise"):
             return
         ts = sorted(set(topics))
-        base, per = self.head["at"]["half"], self.dim * 2
+        base, per = self._base, self._per
         j = 0
         while j < len(ts):
             k = j
@@ -292,7 +340,7 @@ class Deep:
 
     def release(self) -> None:
         """Let go of the file (needed before it is replaced, on Windows)."""
-        self.ids = self.fps = self.bits = self.half = None
+        self.ids = self.fps = self.bits = self.half = self.q8 = self.scale = None
         self._scratch = None
         try:
             self.mm.close()

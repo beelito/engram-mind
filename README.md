@@ -152,7 +152,7 @@ included; `benchmarks/` has the runners so you can test on yours.
 
 ## Status
 
-A prototype (0.12.0): 335 tests pass, the file format may still change, and it
+A prototype (0.13.0): 352 tests pass, the file format may still change, and it
 has been used by one person so far. Python 3.10+. MIT license. Issues and
 ideas are welcome.
 
@@ -378,6 +378,33 @@ with mind.session() as s:        # work in a branch, merge back at the end
   note with its history and related notes. It only reads, saves nothing,
   and answers only this computer (127.0.0.1). At 1,000,000 notes it takes
   about 8 s to open, then every view under 1 s.
+
+- **Faster recall** (0.13): the loops a recall spends its time in (gist
+  distances, 8-bit dot products, strength decay, word scores) run in the
+  Rust core when it is installed, and in numpy otherwise, with the same
+  answers. Meaning vectors are kept in 8 bits with a scale per vector
+  instead of 16-bit floats: the vector file is about half the size
+  (829 MB to 449 MB at 1,000,000 notes). Recall at 1,000,000 notes with
+  meaning search went from 85 ms to 49 ms (median); LongMemEval stayed at
+  91.9% without the reranker. Old vector files are still read.
+
+- **Reranker only when it matters** (0.13): the reranker is asked only when
+  the best notes are close (the best leads the third best by less than
+  `rerank_gap=0.25`). On LongMemEval's held-out half it skipped the
+  reranker on 39% of questions at the same 93.5%. `rerank_gap=None` asks
+  it every time.
+
+- **Instant open** (0.13): closing a memory (or ending a batch) rewrites the
+  file whole once the saves appended to it pass a tenth of the rest, so the
+  next open reads one snapshot instead of replaying many saves. A
+  1,000,000-note store opens in 0.14 s instead of 0.9 s; the rewrite takes
+  a few seconds at that size, once per tenth of growth.
+
+- **Embedding in the background** (0.13, with meaning search): notes are
+  embedded on a thread of their own as they are written, so a recall right
+  after writing doesn't wait for the model. With bge-small, a recall after
+  writing 5 notes went from about 230 ms to 43 ms.
+  `embed_in_background=False` turns it off.
 
 ### Connect it to an AI client
 

@@ -43,7 +43,7 @@ import zlib
 from array import array
 from typing import Any, Callable, Iterable, Sequence
 
-from . import _deep
+from . import _deep, _kernels
 
 try:  # fast search when numpy is there; plain Python otherwise
     import numpy as _np
@@ -74,6 +74,17 @@ def fingerprint(text: str) -> int:
     return zlib.crc32(text.encode("utf-8"))
 
 
+def _q8(v: array) -> tuple[array, float]:
+    """A unit vector as 8-bit numbers and its scale (the largest number becomes
+    +-127), rounded half to even as numpy's rint does."""
+    top = max((abs(x) for x in v), default=0.0)
+    scale = float(array("f", (top / 127.0 if top > 0 else 1.0,))[0])  # a 32-bit float, as kept
+    if _np is not None:
+        q = _np.clip(_np.rint(_np.frombuffer(v, dtype=_np.float32) / _np.float32(scale)), -127, 127)
+        return array("b", q.astype(_np.int8).tobytes()), scale
+    return array("b", (max(-127, min(127, round(x / scale))) for x in v)), scale
+
+
 def _unit(vec: Sequence[float]) -> array:
     v = array("f", (float(x) for x in vec))
     n = math.sqrt(sum(x * x for x in v))
@@ -94,7 +105,9 @@ class Vectors:
     whole (or the store passes DEEP_MIN notes), the save consolidates both
     into a new deep layer, as sleep moves the day's memories into long-term
     store. Small stores never get a deep layer: every vector stays in
-    memory, searched exactly. On disk the numbers are 16-bit floats."""
+    memory, searched in full. Both in memory and on disk each number is
+    kept in one byte, with one scale per vector (8-bit: a quarter of 32-bit
+    floats; scores move by about 0.001)."""
 
     def __init__(self, model: str, token: str | None = None) -> None:
         self.model = model
@@ -104,7 +117,8 @@ class Vectors:
         self._row: dict[int, int] = {}  # note id -> its row (fresh layer)
         self._ids = array("q")  # row -> note id
         self._fps = array("I")  # row -> text fingerprint
-        self._flat = array("f")  # every row's numbers, one row after another
+        self._flat = array("b")  # every row's numbers, 8-bit, one row after another
+        self._scale = array("f")  # row -> its scale: the row is _flat's numbers times it
         self._shared = False  # the rows belong to another set: copy them before changing them
         self._owner: "Vectors | None" = None  # that set, while shared
         self._kids: list = []  # weak references to copies sharing these rows
@@ -133,6 +147,7 @@ class Vectors:
         owner = self._owner if self._shared else self
         out = Vectors(self.model, self.token)
         out.dim, out._row, out._ids, out._fps, out._flat = self.dim, self._row, self._ids, self._fps, self._flat
+        out._scale = self._scale
         out._deep, out._alive, out._dlive = self._deep, self._alive, self._dlive
         out.heat = {p: {t: list(h) for t, h in got.items()} for p, got in self.heat.items()}
         out._shared, out._owner = True, owner
@@ -144,7 +159,8 @@ class Vectors:
         hands its rows to every copy still sharing them."""
         if self._shared:
             self._row, self._ids = dict(self._row), array("q", self._ids)
-            self._fps, self._flat = array("I", self._fps), array("f", self._flat)
+            self._fps, self._flat = array("I", self._fps), array("b", self._flat)
+            self._scale = array("f", self._scale)
             if self._alive is not None:
                 self._alive = self._alive.copy()
             self._shared, self._owner = False, None
@@ -177,7 +193,16 @@ class Vectors:
             if dr < 0:
                 raise KeyError(nid)
             return array("f", self._deep.vectors(_np.array([dr]))[0].tobytes())
-        return self._flat[r * d:(r + 1) * d]
+        s = self._scale[r]
+        return array("f", (x * s for x in self._flat[r * d:(r + 1) * d]))
+
+    def _rows_f32(self, rows: Any) -> Any:
+        """Some fresh rows' vectors as a numpy matrix of 32-bit floats."""
+        np, d = _np, self.dim or 0
+        rows = np.asarray(rows, dtype=np.int64)
+        mat = np.frombuffer(self._flat, dtype=np.int8).reshape(-1, d) if d else np.zeros((0, 0), np.int8)
+        scale = np.frombuffer(self._scale, dtype=np.float32)
+        return mat[rows].astype(np.float32) * scale[rows][:, None]
 
     def _kill_deep(self, nid: int) -> bool:
         r = self._deep_row(nid)
@@ -196,14 +221,17 @@ class Vectors:
         self._own()
         self._kill_deep(nid)  # a newer vector: it moves to the fresh layer
         fp, r, d = fingerprint(text), self._row.get(nid), self.dim
+        q, sc = _q8(v)
         if r is None:
             self._row[nid] = len(self._ids)
             self._ids.append(nid)
             self._fps.append(fp)
-            self._flat.extend(v)
+            self._flat.extend(q)
+            self._scale.append(sc)
         else:
             self._fps[r] = fp
-            self._flat[r * d:(r + 1) * d] = v
+            self._flat[r * d:(r + 1) * d] = q
+            self._scale[r] = sc
         self._pending.add(nid)
         self.changes += 1
 
@@ -222,8 +250,9 @@ class Vectors:
             moved = self._ids[last]
             self._ids[r], self._fps[r] = moved, self._fps[last]
             self._flat[r * d:(r + 1) * d] = self._flat[last * d:(last + 1) * d]
+            self._scale[r] = self._scale[last]
             self._row[moved] = r
-        del self._ids[last], self._fps[last]
+        del self._ids[last], self._fps[last], self._scale[last]
         del self._flat[last * d:]
         self._pending.add(nid)
         self.changes += 1
@@ -240,18 +269,19 @@ class Vectors:
             return self._search_deep(q, among, top)
         if _np is not None:
             return self._search_np(q, among, top)
-        d, flat, row = self.dim or 0, self._flat, self._row
+        d, flat, row, scale = self.dim or 0, self._flat, self._row, self._scale
         out = []
         for nid in (row if among is None else among):
             r = row.get(nid)
             if r is not None:
-                out.append((sum(a * b for a, b in zip(q, flat[r * d:(r + 1) * d])), nid))
+                out.append((sum(a * b for a, b in zip(q, flat[r * d:(r + 1) * d])) * scale[r], nid))
         out.sort(reverse=True)
         return {nid: s for s, nid in out[:top]}
 
     def _search_np(self, q: array, among: set[int] | None, top: int) -> dict[int, float]:
-        np, n = _np, len(self._ids)
-        mat = np.frombuffer(self._flat, dtype=np.float32).reshape(n, -1)  # a view: nothing is copied
+        np, n, d = _np, len(self._ids), self.dim or 0
+        mat = np.frombuffer(self._flat, dtype=np.int8)  # views: nothing is copied
+        scale = np.frombuffer(self._scale, dtype=np.float32)
         qv = np.frombuffer(q, dtype=np.float32)
         ids = np.frombuffer(self._ids, dtype=np.int64)
         try:
@@ -260,11 +290,12 @@ class Vectors:
                 if not len(rows):
                     return {}
                 # few notes to look at: read just their rows; many: score all, then keep theirs
-                sims = mat[rows] @ qv if len(rows) <= 20_000 else (mat @ qv)[rows]
+                sims = (_kernels.dot_q8(mat, d, scale, qv, rows) if len(rows) <= 20_000
+                        else _kernels.dot_q8(mat, d, scale, qv)[rows])
                 k = min(top, len(rows))
                 pick = np.argpartition(-sims, k - 1)[:k]
                 return {int(ids[rows[j]]): float(sims[j]) for j in pick}
-            sims = mat @ qv
+            sims = _kernels.dot_q8(mat, d, scale, qv)
             want = min(top, n)
             k = want if among is None else min(n, 2 * want + 16)
             while True:  # take the best k, and more while too many of them are left out
@@ -280,7 +311,7 @@ class Vectors:
                     return out
                 k = min(n, k * 4)
         finally:
-            del mat, ids  # let go of the block so it can grow again
+            del mat, scale, ids  # let go of the blocks so they can grow again
 
     def _search_deep(self, q: array, among: set[int] | None, top: int) -> dict[int, float]:
         """Both layers: the fresh one in full, the deep one by its gist (every
@@ -308,9 +339,9 @@ class Vectors:
             want = max(_deep.RESCORE, 20 * top)
             if among is not None:  # most notes: take more, as some are left out
                 want = int(want * deep.n / max(1, len(among))) + want // 4
-            rows = deep.nearest(deep.distances(qv), want, alive)
+            rows = deep.nearest_all(qv, want, alive)
             keep = among
-        sims = deep.vectors(rows) @ qv
+        sims = deep.scores(rows, qv)
         order = np.argsort(-sims, kind="stable")
         ids = deep.ids
         out = got
@@ -411,7 +442,8 @@ class Vectors:
             if put:
                 rows = [self._row[nid] for nid in put]
                 data += _chunk_put(put, [self._fps[r] for r in rows],
-                                   [self._flat[r * dim:(r + 1) * dim] for r in rows], dim)
+                                   [self._flat[r * dim:(r + 1) * dim] for r in rows],
+                                   [self._scale[r] for r in rows], dim)
             if gone:
                 data += b"D" + struct.pack("<I", len(gone)) + array("q", gone).tobytes()
             if data:
@@ -432,7 +464,8 @@ class Vectors:
                 step = 65536
                 for a in range(0, len(self._ids), step):
                     b = min(a + step, len(self._ids))
-                    f.write(_chunk_put(self._ids[a:b], self._fps[a:b], self._flat[a * dim:b * dim], dim))
+                    f.write(_chunk_put(self._ids[a:b], self._fps[a:b], self._flat[a * dim:b * dim],
+                                       self._scale[a:b], dim))
             os.replace(tmp, path)
             self._dead, self._live_on_disk = 0, len(self._row)
         self._file, self._pending, self.changes = path, set(), 0
@@ -445,8 +478,9 @@ class Vectors:
         deep = self._deep
         drows = np.flatnonzero(self._alive) if deep is not None else np.zeros(0, np.int64)
         fids = np.frombuffer(self._ids, dtype=np.int64) if len(self._ids) else np.zeros(0, np.int64)
-        fflat = (np.frombuffer(self._flat, dtype=np.float32).reshape(-1, dim)
-                 if len(self._ids) else np.zeros((0, dim), np.float32))
+        fq8 = (np.frombuffer(self._flat, dtype=np.int8).reshape(-1, dim)
+               if len(self._ids) else np.zeros((0, dim), np.int8))
+        fscale = np.frombuffer(self._scale, dtype=np.float32) if len(self._ids) else np.zeros(0, np.float32)
         nd = len(drows)
         ids = np.concatenate([deep.ids[drows] if deep is not None else np.zeros(0, np.int64), fids])
         fps = np.concatenate([deep.fps[drows].astype(np.uint32) if deep is not None else np.zeros(0, np.uint32),
@@ -466,7 +500,8 @@ class Vectors:
                 part[o] = deep.vectors(src[o])
                 out[d] = part
             if (~d).any():
-                out[~d] = fflat[sel[~d] - nd]
+                f = sel[~d] - nd
+                out[~d] = fq8[f].astype(np.float32) * fscale[f][:, None]
             return out
 
         rng = np.random.default_rng(len(ids))
@@ -492,7 +527,7 @@ class Vectors:
             self.heat_changed = True
         head = {"model": self.model, "token": self.token, "dim": dim}
         tmp = _deep.write(path, head, cent, labels, ids, fps, rows_of)
-        del sample, fflat, rows_of, drows
+        del sample, fq8, fscale, rows_of, drows
         self._deep, self._alive = None, None  # let go of the old file before it is replaced
         if deep is not None and not any(k() is not None and k()._deep is deep for k in self._kids):
             deep.release()
@@ -502,7 +537,8 @@ class Vectors:
         except OSError:
             os.remove(tmp)
             raise
-        self._row, self._ids, self._fps, self._flat = {}, array("q"), array("I"), array("f")
+        self._row, self._ids, self._fps, self._flat = {}, array("q"), array("I"), array("b")
+        self._scale = array("f")
         self._attach(path)
         self._file, self._pending, self.changes = path, set(), 0
         self._dead, self._live_on_disk = 0, len(self)
@@ -556,7 +592,7 @@ class Vectors:
         try:
             if data[:len(_MAGIC)] == _MAGIC:
                 return cls._load_v1(data, model, token)
-            if data[:len(_deep.MAGIC)] == _deep.MAGIC:
+            if _deep.is_deep(data):
                 return cls._load_v3(data, path, model, token)
             if data[:len(_MAGIC2)] != _MAGIC2:
                 return None
@@ -606,7 +642,11 @@ class Vectors:
         if sys.byteorder != "little":
             ids.byteswap()
             fps.byteswap()
-        self._take(ids, fps, memoryview(data)[off["half"]:off["half"] + 2 * n * dim], None, dim)
+        if "q8" in off:
+            self._take(ids, fps, (memoryview(data)[off["scale"]:off["scale"] + 4 * n],
+                                  memoryview(data)[off["q8"]:off["q8"] + n * dim]), None, dim)
+        else:
+            self._take(ids, fps, memoryview(data)[off["half"]:off["half"] + 2 * n * dim], None, dim)
 
     def _read(self, data: memoryview, at: int, dim: int, deep: bool = False) -> None:
         """Read the chunks after the header. A chunk cut short at the end (a
@@ -633,6 +673,30 @@ class Vectors:
                     ids.byteswap()
                     fps.byteswap()
                 vecs = data[at + 12 * count:at + size]
+                at += size
+                if last is None and rows and any(i in self._row for i in ids):
+                    last = {nid: (c, k) for c, (cids, _, _) in enumerate(chunks) for k, nid in enumerate(cids)}
+                if deep:
+                    touched.update(ids)
+                if last is not None:
+                    for k, nid in enumerate(ids):
+                        last[nid] = (len(chunks), k)
+                else:
+                    for k, nid in enumerate(ids):
+                        self._row[nid] = rows + k
+                rows += count
+                chunks.append((ids, fps, vecs))
+            elif kind == b"Q":  # 8-bit rows: ids, fingerprints, scales, then a byte a number
+                size = count * (16 + dim)
+                if at + size > len(data):
+                    break
+                ids, fps = array("q"), array("I")
+                ids.frombytes(data[at:at + 8 * count])
+                fps.frombytes(data[at + 8 * count:at + 12 * count])
+                if sys.byteorder != "little":
+                    ids.byteswap()
+                    fps.byteswap()
+                vecs = (data[at + 12 * count:at + 16 * count], data[at + 16 * count:at + size])
                 at += size
                 if last is None and rows and any(i in self._row for i in ids):
                     last = {nid: (c, k) for c, (cids, _, _) in enumerate(chunks) for k, nid in enumerate(cids)}
@@ -688,21 +752,40 @@ class Vectors:
         self._fps.extend(ks_fps)
         for k, nid in enumerate(ks_ids):
             self._row[nid] = base + k
-        if _np is not None:
-            half = _np.frombuffer(vecs, dtype="<f2").reshape(-1, dim) if dim else None
-            if half is None:
+        if not dim:
+            return
+        picks = range(len(ids)) if ks is None else ks
+        if isinstance(vecs, tuple):  # 8-bit rows (a Q chunk, or a deep file): taken as they are
+            scales, q8 = vecs
+            sc = array("f")
+            sc.frombytes(scales)
+            if sys.byteorder != "little":
+                sc.byteswap()
+            if ks is None:
+                self._scale.extend(sc)
+                self._flat.frombytes(q8)
                 return
+            self._scale.extend(sc[k] for k in ks)
+            for k in ks:
+                self._flat.frombytes(q8[k * dim:(k + 1) * dim])
+            return
+        if _np is not None:  # 16-bit floats (an older file): made 8-bit
+            half = _np.frombuffer(vecs, dtype="<f2").reshape(-1, dim)
             pick = None if ks is None else _np.asarray(ks, dtype=_np.int64)
             step = 65536
             n = len(half) if pick is None else len(pick)
             for a in range(0, n, step):  # a piece at a time, to keep the peak low
                 part = half[a:a + step] if pick is None else half[pick[a:a + step]]
-                self._flat.frombytes(part.astype(_np.float32).tobytes())
+                q8, sc = _deep.quantize(part.astype(_np.float32))
+                self._flat.frombytes(q8.tobytes())
+                self._scale.frombytes(sc.astype(_np.float32).tobytes())
             del half
             return
         unpack = struct.Struct(f"<{dim}e").unpack_from
-        for k in (range(len(ids)) if ks is None else ks):
-            self._flat.extend(unpack(vecs, 2 * dim * k))
+        for k in picks:
+            q, sc = _q8(array("f", unpack(vecs, 2 * dim * k)))
+            self._flat.extend(q)
+            self._scale.append(sc)
 
     @classmethod
     def _load_v1(cls, data: bytes, model: str, token: str | None) -> "Vectors | None":
@@ -728,7 +811,9 @@ class Vectors:
             out._row[nid] = len(out._ids)
             out._ids.append(nid)
             out._fps.append(fp)
-            out._flat.extend(v)
+            q, sc = _q8(v)
+            out._flat.extend(q)
+            out._scale.append(sc)
         return out
 
 
@@ -737,7 +822,7 @@ def _head_of(path: str) -> tuple | None:
     try:
         with open(path, "rb") as f:
             magic = f.read(len(_MAGIC2))
-            if magic not in (_MAGIC2, _deep.MAGIC):
+            if magic not in (_MAGIC2, _deep.MAGIC, _deep.MAGIC3):
                 return None
             head = json.loads(f.readline())
         return head.get("model"), head.get("token"), int(head.get("dim") or 0)
@@ -773,24 +858,22 @@ class _Have:
             yield from v._deep.ids[_np.flatnonzero(v._alive)].tolist()
 
 
-def _chunk_put(ids: Iterable[int], fps: Iterable[int], vecs: Any, dim: int) -> bytes:
-    """A chunk of rows as saved: P, the count, the ids, the fingerprints, then
-    the numbers as little-endian 16-bit floats."""
-    ids, fps = array("q", ids), array("I", fps)
+def _chunk_put(ids: Iterable[int], fps: Iterable[int], vecs: Any, scales: Iterable[float],
+               dim: int) -> bytes:
+    """A chunk of rows as saved: Q, the count, the ids, the fingerprints, the
+    scales (32-bit floats), then the 8-bit numbers, all little-endian."""
+    ids, fps, sc = array("q", ids), array("I", fps), array("f", scales)
     if sys.byteorder != "little":
         ids.byteswap()
         fps.byteswap()
+        sc.byteswap()
     if isinstance(vecs, list):  # rows picked one by one
-        flat = array("f")
+        flat = array("b")
         for v in vecs:
             flat.extend(v)
     else:
         flat = vecs
-    if _np is not None:
-        half = _np.frombuffer(flat, dtype=_np.float32).astype("<f2").tobytes()
-    else:
-        half = struct.pack(f"<{len(flat)}e", *flat)
-    return b"P" + struct.pack("<I", len(ids)) + ids.tobytes() + fps.tobytes() + half
+    return b"Q" + struct.pack("<I", len(ids)) + ids.tobytes() + fps.tobytes() + sc.tobytes() + bytes(flat)
 
 
 def embed_many(embed: Callable, texts: list[str]) -> list[Sequence[float]]:

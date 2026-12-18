@@ -1,6 +1,6 @@
 {
   "name": "opencode-engram-mind",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Engram memory for opencode: a memory per git repository that strengthens, fades and keeps history. Briefs each session, shows notes before edits, asks to save what matters.",
   "type": "module",
   "main": "index.js",

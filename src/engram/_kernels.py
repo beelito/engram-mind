@@ -20,6 +20,7 @@ from collections import deque
 from typing import Sequence
 
 BACKEND = "python"
+RECALL = "python"  # where the recall loops below come from: "python" (numpy) or "rust"
 
 
 def _rows(data: bytes) -> array:
@@ -112,9 +113,100 @@ def postings(codes, ncodes: int, eids) -> tuple[array, dict[int, array]]:
     return first, multi
 
 
+# ---------------------------------------------------------------- recall
+# The loops a recall spends its time in. Their Python versions use numpy (the
+# callers do too); the Rust ones take the same arrays and give the same
+# answers, to the last bit where the docstring says so.
+
+def hamming_top(bits, words: int, q, want: int, alive=None):
+    """The rows whose gist is nearest the query's: bits that differ, over
+    ``words`` 64-bit words per row stored word by word (``bits`` is words x n).
+    The smallest distance that covers ``want`` live rows, and every live row at
+    or under it. Rows come back sorted (numpy uint32)."""
+    import numpy as np
+    bits = bits.reshape(words, -1)
+    n = bits.shape[1]
+    acc = np.zeros(n, np.uint16)
+    buf, part = np.empty(n, np.uint64), np.empty(n, np.uint8)
+    for j in range(words):
+        np.bitwise_xor(bits[j], q[j], out=buf)
+        np.bitwise_count(buf, out=part)
+        acc += part
+    live = n if alive is None else int(np.count_nonzero(alive))
+    if alive is not None:
+        acc[~alive.astype(bool)] = np.iinfo(acc.dtype).max
+    if want >= live:
+        return (np.arange(n) if alive is None else np.flatnonzero(alive)).astype(np.uint32)
+    count = np.bincount(acc, minlength=1)
+    cut = int(np.searchsorted(np.cumsum(count), want))
+    return np.flatnonzero(acc <= cut).astype(np.uint32)
+
+
+def dot_q8(q8, dim: int, scale, q, rows=None):
+    """Cosine similarity of the query with 8-bit vectors (row r's numbers are
+    ``q8[r] * scale[r]``): every row, or only ``rows``. numpy float32."""
+    import numpy as np
+    m = q8.reshape(-1, dim)
+    if rows is not None:
+        return (m[rows].astype(np.float32) @ q) * scale[rows]
+    out = np.empty(len(m), np.float32)
+    for a in range(0, len(m), 65536):  # a piece at a time: the copy stays small
+        out[a:a + 65536] = (m[a:a + 65536].astype(np.float32) @ q) * scale[a:a + 65536]
+    return out
+
+
+def decayed(strength, touch, ids, now: float, half_life: float):
+    """Each note's strength decayed to ``now``: ``s * pow(0.5, max(0, now -
+    touch) / half_life)``, with Python's own pow (the C library's), so the
+    numbers match one note's, to the last bit."""
+    import numpy as np
+    gone = np.maximum(0.0, now - touch[ids]) / half_life
+    return strength[ids] * _half_pow()(0.5, gone).astype(np.float64)
+
+
+_HP = None
+
+
+def _half_pow():
+    global _HP
+    if _HP is None:
+        import math
+        import numpy as np
+        _HP = np.frompyfunc(math.pow, 2, 1)  # pow over arrays, one C call each
+    return _HP
+
+
+def score_words(score, seen, lens, ids, tfs, weight: float, k0: float, kl: float,
+                closed: bool, mask=None):
+    """One word's list added to the running scores (BM25). Before the cut
+    (``closed`` false) notes past the end, with no length (-1) or left out by
+    ``mask`` are skipped, and the notes met for the first time are marked in
+    ``seen`` and returned; after it only notes already seen are scored."""
+    import numpy as np
+    cap = len(lens)
+    if len(ids) and int(ids.max()) >= cap:
+        ok = ids < cap
+        ids, tfs = ids[ok], tfs[ok]
+    if closed:
+        pick = seen[ids]
+        i2, t2 = ids[pick], tfs[pick]
+        score[i2] += weight * t2 / (t2 + k0 + kl * lens[i2])
+        return None
+    m = lens[ids]
+    ok = m >= 0
+    if mask is not None:
+        ok &= mask[ids]
+    i2, t2, m2 = ids[ok], tfs[ok], m[ok]
+    score[i2] += weight * t2 / (t2 + k0 + kl * m2)
+    new = i2[~seen[i2]]
+    seen[new] = True
+    return new
+
+
 # The pure-Python versions, kept under their names whichever ones are used.
 PY = {"scan": scan, "counting_sort": counting_sort, "match_rows": match_rows,
-      "remap": remap, "postings": postings}
+      "remap": remap, "postings": postings, "hamming_top": hamming_top, "dot_q8": dot_q8,
+      "decayed": decayed, "score_words": score_words}
 
 if not (os.environ.get("ENGRAM_PURE") == "1" or os.environ.get("ENGRAM_NO_RUST") == "1"):
     try:
@@ -144,3 +236,51 @@ if not (os.environ.get("ENGRAM_PURE") == "1" or os.environ.get("ENGRAM_NO_RUST")
             return f, {c: _rows(b) for c, b in multi.items()}
 
         BACKEND = "rust"
+
+    if _core is not None and getattr(_core, "API", None) == 1 and getattr(_core, "RECALL", 0) >= 1:
+        try:
+            import numpy as _np
+        except ImportError:  # pragma: no cover - depends on the machine
+            _np = None
+    else:
+        _np = None
+    if _np is not None:
+
+        def hamming_top(bits, words: int, q, want: int, alive=None):  # noqa: F811
+            return _np.frombuffer(_core.hamming_top(
+                bits, words, q, want, None if alive is None else alive.view(_np.uint8)), _np.uint32)
+
+        def dot_q8(q8, dim: int, scale, q, rows=None):  # noqa: F811
+            if rows is not None:
+                rows = _np.ascontiguousarray(rows, dtype=_np.int64)
+            return _np.frombuffer(_core.dot_q8(q8, dim, scale, _np.ascontiguousarray(q, dtype=_np.float32),
+                                               rows), _np.float32)
+
+        def _decayed_rust(strength, touch, ids, now: float, half_life: float):
+            return _np.frombuffer(_core.decayed(strength, touch, _np.ascontiguousarray(ids, dtype=_np.int64),
+                                                float(now), float(half_life)), _np.float64)
+
+        def score_words(score, seen, lens, ids, tfs, weight: float, k0: float, kl: float,  # noqa: F811
+                        closed: bool, mask=None):
+            new = _core.score_words(score, seen.view(_np.uint8), lens,
+                                    _np.ascontiguousarray(ids, dtype=_np.int64),
+                                    _np.ascontiguousarray(tfs, dtype=_np.float64),
+                                    float(weight), float(k0), float(kl), bool(closed),
+                                    None if mask is None else _np.ascontiguousarray(mask).view(_np.uint8))
+            return None if closed else _np.frombuffer(new, _np.int64)
+
+        def _same_pow() -> bool:
+            """Whether the compiled pow is the one Python uses, on a spread of
+            numbers (a different C library could differ in the last bit)."""
+            g = _np.random.default_rng(7)
+            s, t = g.random(4096) * 9, g.random(4096) * 4e6
+            ids = _np.arange(4096, dtype=_np.int64)
+            try:
+                return bool(_np.array_equal(_decayed_rust(s, t, ids, 3e6, 2.6e6),
+                                            PY["decayed"](s, t, ids, 3e6, 2.6e6)))
+            except ValueError:
+                return False
+
+        if _same_pow():
+            decayed = _decayed_rust  # noqa: F811
+        RECALL = "rust"

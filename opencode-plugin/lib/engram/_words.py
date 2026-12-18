@@ -26,6 +26,8 @@ from collections import Counter
 from itertools import accumulate
 from typing import Any, Iterable
 
+from . import _kernels
+
 try:  # scores whole lists at once when numpy is there; plain Python otherwise
     import numpy as _np
 except ImportError:  # pragma: no cover - numpy is optional
@@ -457,25 +459,8 @@ class Words:
                             score[gone] = 0.0
                             seen[gone] = False
                             touched = [met[keep]]
-                if closed:
-                    ok = ids < cap
-                    if not ok.all():
-                        ids, tfs = ids[ok], tfs[ok]
-                    pick = seen[ids]
-                    i2, t2 = ids[pick], tfs[pick]
-                    score[i2] += weight * t2 / (t2 + k0 + kl * la[i2])
-                else:
-                    if len(ids) and int(ids.max()) >= cap:
-                        ok = ids < cap
-                        ids, tfs = ids[ok], tfs[ok]
-                    m = la[ids]
-                    ok = m >= 0
-                    if mask is not None:
-                        ok &= mask[ids]
-                    i2, t2, m2 = ids[ok], tfs[ok], m[ok]
-                    score[i2] += weight * t2 / (t2 + k0 + kl * m2)
-                    new = i2[~seen[i2]]
-                    seen[new] = True
+                new = _kernels.score_words(score, seen, la, ids, tfs, weight, k0, kl, closed, mask)
+                if not closed:
                     touched.append(new)
                     n_seen += len(new)
                 rest -= bound

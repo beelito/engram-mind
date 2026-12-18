@@ -333,7 +333,7 @@ def test_old_vector_files_are_still_read(tmp_path):
     body = struct.pack("<qI", 5, meaning.fingerprint("five")) + struct.pack("<2f", 0.6, 0.8)
     path.write_bytes(b"ENGRAM-VECTORS 1\n" + head + body)
     w = Vectors.load(str(path), "t", "abc")
-    assert w is not None and w.has(5, "five") and abs(w.search([0.6, 0.8])[5] - 1.0) < 1e-6
+    assert w is not None and w.has(5, "five") and abs(w.search([0.6, 0.8])[5] - 1.0) < 2e-3  # 8-bit: within about 0.001
 
 
 def test_vector_copies_share_rows_until_one_changes():

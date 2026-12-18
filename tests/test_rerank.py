@@ -12,7 +12,7 @@ def by_length(query, texts):  # a stand-in cross-encoder: longer text, better an
 
 def test_reranker_reorders_the_best_notes(tmp_path):
     by_length.calls = []
-    m = Mind(tmp_path / "m.engram", rerank=by_length, rerank_top=5)
+    m = Mind(tmp_path / "m.engram", rerank=by_length, rerank_top=5, rerank_gap=None)
     short = m.remember("cat")
     long_ = m.remember("cat sat on the warm mat all afternoon")
     mid = m.remember("cat on a mat")

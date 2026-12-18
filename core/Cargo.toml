@@ -1,8 +1,8 @@
 [package]
 name = "engram_core"
-version = "0.4.0"
+version = "0.5.0"
 edition = "2021"
-description = "Optional compiled loops for engram: column scans, sorts and row lists"
+description = "Optional compiled loops for engram: column scans, sorts, row lists and recall scoring"
 license = "MIT"
 
 [lib]
@@ -11,6 +11,9 @@ crate-type = ["cdylib"]
 
 [dependencies]
 pyo3 = { version = "0.23", features = ["extension-module"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
 
 [profile.release]
 lto = true
