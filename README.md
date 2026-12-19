@@ -2,6 +2,8 @@
 
 <!-- mcp-name: io.github.beelito/engram-mind -->
 
+[![Listed on mcpservers.org](https://mcpservers.org/badge.svg)](https://mcpservers.org/servers/beelito/engram-mind)
+
 Long-term memory for AI agents, modeled loosely on how the brain stores and
 recalls memories: notes get stronger when they are used and fade when they
 are not, notes used together get linked, and every change is kept, so you can
